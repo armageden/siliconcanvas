@@ -1,0 +1,129 @@
+SILICONCANVAS 1.0
+* Default lambda-rule technology for SiliconCanvas.
+NAME SiliconCanvas 0.12um CMOS - 6 Metal
+lambda = 0.06
+metalLayers = 6
+tox = 0.002
+highK = 4.1
+lowK = 3.2
+r101 = 10
+r102 = 11
+r201 = 4
+r202 = 4
+r203 = 6
+r204 = 6
+r205 = 4
+r301 = 2
+r302 = 2
+r303 = 4
+r304 = 3
+r305 = 1
+r306 = 4
+r307 = 2
+r311 = 2
+r312 = 2
+r401 = 2
+r402 = 3
+r403 = 2
+r404 = 2
+r405 = 2
+r406 = 3
+r501 = 3
+r502 = 4,10 6,15 10,100
+r601 = 3
+r602 = 4
+r604 = 2
+r701 = 3
+r702 = 4,10 6,15 10,100
+r801 = 3
+r802 = 4
+r804 = 2
+r901 = 3
+r902 = 4,10 6,15 10,100
+ra01 = 3
+ra02 = 4
+ra04 = 2
+rb01 = 3
+rb02 = 4,10 6,15 10,100
+rc01 = 3
+rc02 = 4
+rc04 = 2
+rd01 = 8
+rd02 = 15
+re01 = 5
+re02 = 5
+re04 = 2
+rp01 = 800
+rp02 = 800
+rp03 = 40
+rp04 = 40
+rp05 = 200
+vdd = 1.2
+deltaT = 5.0e-12
+temperature = 27
+riseTime = 0.03
+* MOS model families follow the legacy option combo:
+* MOS1 low leakage, MOS2 high speed, MOS3 high voltage, MOS4 regular.
+MOS1 low leakage
+MOS2 high speed
+MOS3 high voltage
+MOS4 regular
+
+NMOS
+vto = 0.35
+kp = 200e-6
+gamma = 0.2
+phi = 0.6
+l3vto = 0.35
+l3v2to = 0.30
+l3v3to = 0.60
+l3v4to = 0.35
+l3kp = 200e-6
+l3k2p = 260e-6
+l3k3p = 120e-6
+l3k4p = 180e-6
+l3gamma = 0.2
+l3phi = 0.6
+l3theta = 0.05
+l3kappa = 0.06
+l3ld = 0.008
+l3vmax = 150e3
+
+PMOS
+vto = -0.35
+kp = 100e-6
+gamma = 0.2
+phi = 0.6
+l3vto = -0.35
+l3v2to = -0.30
+l3v3to = -0.60
+l3v4to = -0.35
+l3kp = 100e-6
+l3k2p = 130e-6
+l3k3p = 60e-6
+l3k4p = 90e-6
+l3gamma = 0.2
+l3phi = 0.6
+l3theta = 0.05
+l3kappa = 0.06
+l3ld = 0.008
+l3vmax = 80e3
+cif nwell 1 1 0.0
+cif diffp 17 17 0.5
+cif diffn 16 16 0.5
+cif aarea 2 2 0.5
+cif poly 13 13 0.0
+cif contact 19 19 0.025
+cif metal 23 23 0.0125
+cif via 25 25 0.0125
+cif metal2 27 27 0.0125
+cif via2 32 32 0.0125
+cif metal3 24 34 0.0125
+cif via3 35 35 0.0125
+cif metal4 36 36 0.0125
+cif via4 52 52 0.0125
+cif metal5 53 53 0.0
+cif via5 54 54 0.0
+cif metal6 55 55 0.0
+cif passiv 31 31 0.0
+cif text 56 56 0.0

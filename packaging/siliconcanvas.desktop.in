@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=SiliconCanvas
+GenericName=CMOS Layout Editor
+Comment=Modern open-source CMOS layout editor and circuit simulator for legacy .MSK and .rul designs
+Exec=@EXEC@ %f
+Path=@PROJECT_ROOT@
+Icon=@ICON@
+Terminal=false
+Categories=Development;
+Keywords=cmos;vlsi;layout;simulator;microelectronics;eda;
+StartupWMClass=siliconcanvas

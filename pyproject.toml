@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "siliconcanvas"
+version = "0.3.0"
+description = "Modern clean-room open-source CMOS layout editor and circuit simulator compatible with legacy .MSK and .rul files"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.5",
+    "numpy>=1.24",
+    "scipy>=1.10",
+]
+
+[project.scripts]
+siliconcanvas = "siliconcanvas.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["siliconcanvas*"]
+
+[tool.setuptools.package-data]
+siliconcanvas = ["data/*.rul", "data/*.svg"]
