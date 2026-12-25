@@ -95,6 +95,7 @@ files = [
     "siliconcanvas/verilog.py",
     "siliconcanvas/analysis.py",
     "siliconcanvas/simulate.py",
+    "siliconcanvas/drc_waivers.py",
 ]
 
 [tool.setuptools.data-files]

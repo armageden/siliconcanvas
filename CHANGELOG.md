@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Analysis reports open in dedicated table and plot windows for DC operating point, AC magnitude/phase, FFT, measurements, and parasitics, with CSV, PNG, SVG, and PDF export.
+- Image export for layouts, DRC markers, and process cross-sections in PNG, SVG, and PDF; new `siliconcanvas render` CLI command.
+- DRC fix hints and sidecar waiver persistence (`<layout>.drc-waivers.json`), included in text and JSON report exports.
+- Dynamic undo/redo labels and a dockable `QUndoView` History panel with selection reconciliation after history jumps.
+- Stable action registry with namespaced IDs under `siliconcanvas/gui/actions.py` and a document session layer for derived results.
+
+### Changed
+
+- Canvas and cross-section painting share the renderer in `siliconcanvas/gui/render.py`; analysis text report windows were replaced by table and plot windows.
+- `LayoutDocument` is the single source of truth for layout, technology, and path, with `MainWindow` compatibility properties.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

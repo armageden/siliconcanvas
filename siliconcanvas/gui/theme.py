@@ -161,6 +161,10 @@ def current_theme() -> Theme:
     return _active
 
 
+def theme_for(name: str) -> Theme:
+    return DARK if name == "dark" else LIGHT
+
+
 def resolve_mode(app: QApplication, mode: str = "system") -> str:
     if mode in ("light", "dark"):
         return mode

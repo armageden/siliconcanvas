@@ -25,12 +25,12 @@ Commands that produce data accept `--json` and print one envelope on stdout:
 }
 ```
 
-For `drc`, `data` contains `clean`, `count`, and `violations`. For a single input, `info`, `drc`, and `extract` return an object; with multiple inputs they return a list. `fft --json` includes complete spectra (`frequencies_hz`, `magnitudes`, `dominant`).
+For `drc`, `data` contains `clean`, `count`, and `violations`; each violation includes its `hint`. For a single input, `info`, `drc`, and `extract` return an object; with multiple inputs they return a list. `fft --json` includes complete spectra (`frequencies_hz`, `magnitudes`, `dominant`).
 
 ## Shared flags
 
 - `--rules RUL`: technology rule file. Defaults to a sibling `default.rul` or the packaged default.
-- `-o/--out PATH`: output path for `simulate`, `gds`, `spice`, `ac`, and `compile-verilog`.
+- `-o/--out PATH`: output path for `simulate`, `gds`, `spice`, `render`, `ac`, and `compile-verilog`.
 - `--json`: machine-readable envelope.
 - `--quiet` / `--verbose`: logging level.
 - `--dt-ps`, `--max-steps`, `--tstop-ns`: simulation options for `simulate`, `measure`, and `fft`.
@@ -46,6 +46,7 @@ siliconcanvas simulate FILE [--rules] [-o PATH] [--dt-ps N] [--max-steps N] [--t
 siliconcanvas convert INPUT OUTPUT [--rules] [--json]
 siliconcanvas gds FILE [--rules] [-o PATH] [--json]
 siliconcanvas spice FILE [--rules] [-o PATH] [--json]
+siliconcanvas render FILE -o OUT [--rules] [--drc] [--theme light|dark] [--transparent] [--width PX] [--no-labels] [--json]
 siliconcanvas op FILE [--rules] [--time-ns T] [--json]
 siliconcanvas ac FILE [--rules] [--input NET] [--time-ns T] [--f-start HZ] [--f-stop HZ] [--points N] [-o CSV] [--json]
 siliconcanvas measure FILE [--rules] [--signal NET] [--threshold R] [--dt-ps N] [--max-steps N] [--tstop-ns T] [--json]
@@ -54,6 +55,12 @@ siliconcanvas parasitics FILE [--rules] [--json]
 siliconcanvas compile-verilog INPUT -o OUT [--rules] [--json]
 siliconcanvas version [--json]
 ```
+
+## Image rendering
+
+`render` writes a layout image and chooses the format from the output suffix: `.png`, `.svg`, or `.pdf`. The default width is 1600 pixels; height follows the layout aspect ratio. `--drc` draws current DRC violation markers on top of the geometry. `--theme light|dark`, `--transparent` (PNG/SVG), and `--no-labels` control appearance.
+
+The JSON payload contains `input`, `output`, `format`, `width`, `height`, and `overlays` (marker count). Unsupported suffixes and write failures return exit code 2.
 
 ## Batch mode
 

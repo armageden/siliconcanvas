@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -29,24 +30,46 @@ from ..extract import Netlist, Passive, Transistor
 from ..model import PALETTE_ORDER
 
 
-def drc_report_text(violations: list[Violation]) -> str:
+def drc_report_text(
+    violations: list[Violation],
+    statuses: list[str] | None = None,
+    reasons: list[str] | None = None,
+) -> str:
     lines = [f"DRC report: {len(violations)} violation(s)"]
-    for v in violations:
-        lines.append(f"{v.rule} [{v.layer}] ({v.x},{v.y},{v.w},{v.h}): {v.message}")
+    for index, v in enumerate(violations):
+        status = statuses[index] if statuses is not None and index < len(statuses) else "open"
+        reason = reasons[index] if reasons is not None and index < len(reasons) else ""
+        lines.append(f"{v.rule} [{v.layer}] ({v.x},{v.y},{v.w},{v.h}): {v.message} [{status}]")
+        if v.hint:
+            lines.append(f"  hint: {v.hint}")
+        if status == "waived" and reason:
+            lines.append(f"  waiver: {reason}")
     return "\n".join(lines) + "\n"
 
 
-def drc_report_json(violations: list[Violation]) -> str:
-    return json.dumps([v.to_dict() for v in violations], indent=2) + "\n"
+def drc_report_json(
+    violations: list[Violation],
+    statuses: list[str] | None = None,
+    reasons: list[str] | None = None,
+) -> str:
+    payload = []
+    for index, violation in enumerate(violations):
+        item = violation.to_dict()
+        item["status"] = statuses[index] if statuses is not None and index < len(statuses) else "open"
+        item["waiver_reason"] = reasons[index] if reasons is not None and index < len(reasons) else ""
+        payload.append(item)
+    return json.dumps(payload, indent=2) + "\n"
 
 
 class DrcTableModel(QAbstractTableModel):
-    HEADERS = ("Rule", "Layer", "Location", "Message", "Status")
+    HEADERS = ("Rule", "Layer", "Location", "Message", "Hint", "Status")
+    STATUS_COLUMN = 5
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._violations: list[Violation] = []
         self._statuses: list[str] = []
+        self._reasons: list[str] = []
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self._violations)
@@ -76,15 +99,34 @@ class DrcTableModel(QAbstractTableModel):
             if column == 3:
                 return v.message
             if column == 4:
+                return v.hint
+            if column == 5:
                 return self._statuses[index.row()]
         if role == Qt.ItemDataRole.ToolTipRole:
-            return f"{v.rule}: {v.message}\nLayer {v.layer} at ({v.x},{v.y}) size {v.w}x{v.h}"
+            tooltip = f"{v.rule}: {v.message}\nLayer {v.layer} at ({v.x},{v.y}) size {v.w}x{v.h}"
+            if v.hint:
+                tooltip += f"\nFix: {v.hint}"
+            if index.row() < len(self._reasons) and self._reasons[index.row()]:
+                tooltip += f"\nWaiver: {self._reasons[index.row()]}"
+            return tooltip
         return None
 
-    def set_violations(self, violations: list[Violation]) -> None:
+    def set_violations(
+        self,
+        violations: list[Violation],
+        statuses: list[str] | None = None,
+        reasons: list[str] | None = None,
+    ) -> None:
         self.beginResetModel()
         self._violations = list(violations)
-        self._statuses = ["open"] * len(self._violations)
+        status_list = list(statuses) if statuses is not None else []
+        reason_list = list(reasons) if reasons is not None else []
+        self._statuses = [
+            status_list[index] if index < len(status_list) else "open" for index in range(len(self._violations))
+        ]
+        self._reasons = [
+            reason_list[index] if index < len(reason_list) else "" for index in range(len(self._violations))
+        ]
         self.endResetModel()
 
     def violation(self, row: int) -> Violation | None:
@@ -97,11 +139,21 @@ class DrcTableModel(QAbstractTableModel):
             return self._statuses[row]
         return "open"
 
-    def set_status(self, row: int, status: str) -> None:
+    def reason(self, row: int) -> str:
+        if 0 <= row < len(self._reasons):
+            return self._reasons[row]
+        return ""
+
+    def waived_count(self) -> int:
+        return sum(1 for status in self._statuses if status == "waived")
+
+    def set_status(self, row: int, status: str, reason: str | None = None) -> None:
         if 0 <= row < len(self._statuses):
             self._statuses[row] = status
-            idx = self.index(row, 4)
-            self.dataChanged.emit(idx, idx)
+            if reason is not None:
+                self._reasons[row] = reason
+            last = self.columnCount() - 1
+            self.dataChanged.emit(self.index(row, 0), self.index(row, last))
 
     def mark_visited(self, row: int) -> None:
         if 0 <= row < len(self._statuses) and self._statuses[row] == "open":
@@ -147,7 +199,9 @@ class DrcFilterProxyModel(QSortFilterProxyModel):
         if self._layer and v.layer != self._layer:
             return False
         if self._text:
-            haystack = f"{v.rule} {v.layer} {v.message} ({v.x},{v.y},{v.w},{v.h})".casefold()
+            haystack = (
+                f"{v.rule} {v.layer} {v.message} {v.hint} ({v.x},{v.y},{v.w},{v.h}) {model.status(source_row)}"
+            ).casefold()
             if self._text not in haystack:
                 return False
         return True
@@ -157,6 +211,7 @@ class DrcPanel(QWidget):
     violationActivated = Signal(object)
     exportRequested = Signal()
     overlaysToggled = Signal(bool)
+    waiverUpdated = Signal(object, str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -197,6 +252,7 @@ class DrcPanel(QWidget):
         self.model = DrcTableModel(self)
         self.proxy = DrcFilterProxyModel(self)
         self.proxy.setSourceModel(self.model)
+        self._stale = False
         self.table = QTableView(self)
         self.table.setAccessibleName("DRC violations")
         self.table.setAccessibleDescription("Filter, navigate, and waive design rule violations.")
@@ -210,7 +266,8 @@ class DrcPanel(QWidget):
         self.table.setColumnWidth(0, 52)
         self.table.setColumnWidth(1, 46)
         self.table.setColumnWidth(2, 108)
-        self.table.setColumnWidth(4, 62)
+        self.table.setColumnWidth(4, 220)
+        self.table.setColumnWidth(5, 62)
         self.table.clicked.connect(self._activate_index)
         self.table.activated.connect(self._activate_index)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -222,8 +279,14 @@ class DrcPanel(QWidget):
         self.proxy.set_rule(self.rule_combo.currentText())
         self.proxy.set_layer(self.layer_combo.currentText())
 
-    def set_violations(self, violations: list[Violation], stale: bool = False) -> None:
-        self.model.set_violations(violations)
+    def set_violations(
+        self,
+        violations: list[Violation],
+        stale: bool = False,
+        statuses: list[str] | None = None,
+        reasons: list[str] | None = None,
+    ) -> None:
+        self.model.set_violations(violations, statuses=statuses, reasons=reasons)
         current_rule = self.rule_combo.currentText()
         current_layer = self.layer_combo.currentText()
         rules = sorted({v.rule for v in violations})
@@ -243,10 +306,8 @@ class DrcPanel(QWidget):
             self.layer_combo.setCurrentText(current_layer)
         self.layer_combo.blockSignals(False)
         self._update_filter()
-        text = "No violations found." if not violations else f"{len(violations)} violation(s) found"
-        if stale:
-            text += " (stale: layout changed)"
-        self.summary_label.setText(text)
+        self._stale = bool(stale)
+        self._refresh_summary()
 
     def clear(self, message: str = "No DRC run yet.") -> None:
         self.model.set_violations([])
@@ -259,16 +320,33 @@ class DrcPanel(QWidget):
         self.layer_combo.clear()
         self.layer_combo.addItem("All layers")
         self.layer_combo.blockSignals(False)
+        self._stale = False
 
-    def filtered_violations(self) -> list[Violation]:
-        out = []
+    def _refresh_summary(self) -> None:
+        count = self.model.rowCount()
+        if count == 0:
+            text = "No violations found."
+        else:
+            waived = self.model.waived_count()
+            text = f"{count} violation(s) found"
+            if waived:
+                text += f" ({waived} waived)"
+        if getattr(self, "_stale", False):
+            text += " (stale: layout changed)"
+        self.summary_label.setText(text)
+
+    def filtered_rows(self) -> list[tuple[Violation, str, str]]:
+        out: list[tuple[Violation, str, str]] = []
         for row in range(self.proxy.rowCount()):
             proxy_index = self.proxy.index(row, 0)
-            source_index = self.proxy.mapToSource(proxy_index)
-            violation = self.model.violation(source_index.row())
+            source_row = self._source_row(proxy_index)
+            violation = self.model.violation(source_row)
             if violation is not None:
-                out.append(violation)
+                out.append((violation, self.model.status(source_row), self.model.reason(source_row)))
         return out
+
+    def filtered_violations(self) -> list[Violation]:
+        return [violation for violation, _, _ in self.filtered_rows()]
 
     def _source_row(self, proxy_index: QModelIndex) -> int:
         return self.proxy.mapToSource(proxy_index).row()
@@ -304,20 +382,30 @@ class DrcPanel(QWidget):
         self.table.scrollTo(index)
         self._activate_index(index)
 
+    def _apply_waiver(self, row: int, status: str, reason: str = "") -> None:
+        violation = self.model.violation(row)
+        if violation is None:
+            return
+        self.model.set_status(row, status, reason if status == "waived" else "")
+        self.waiverUpdated.emit(violation, status, reason if status == "waived" else "")
+        self._refresh_summary()
+
     def _context_menu(self, point) -> None:
         index = self.table.indexAt(point)
         if not index.isValid():
             return
         row = self._source_row(index)
         menu = QMenu(self)
-        waive = menu.addAction("Mark waived")
+        waive = menu.addAction("Mark waived...")
         reopen = menu.addAction("Reopen")
         focus = menu.addAction("Focus")
         chosen = menu.exec(self.table.viewport().mapToGlobal(point))
         if chosen == waive:
-            self.model.set_status(row, "waived")
+            reason, ok = QInputDialog.getText(self, "Waive violation", "Reason (optional):")
+            if ok:
+                self._apply_waiver(row, "waived", reason)
         elif chosen == reopen:
-            self.model.set_status(row, "open")
+            self._apply_waiver(row, "open", "")
         elif chosen == focus:
             self._activate_index(index)
 

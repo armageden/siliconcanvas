@@ -6,12 +6,13 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDockWidget,
     QFileDialog,
+    QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QToolBar,
     QTreeWidget,
     QTreeWidgetItem,
+    QUndoView,
     QVBoxLayout,
     QWidget,
 )
@@ -46,17 +48,32 @@ from ..serialization import (
     violations_from_wire,
 )
 from ..simulate import SimulationResult, export_spice
+from .actions import ActionRegistry
+from .analysis_views import (
+    AcWindow,
+    FftWindow,
+    MeasurementWindow,
+    OperatingPointWindow,
+    ParasiticsWindow,
+)
 from .canvas import LayoutCanvas
 from .commands import ResizeRectCommand, SetRectsLayerCommand
 from .cross_section_view import CrossSectionWidget
-from .dialogs import ShortcutsDialog, SimulationOptionsDialog, TextReportDialog, WelcomeDialog, _AcDialog
-from .document import LayoutDocument
+from .dialogs import (
+    ImageExportDialog,
+    ShortcutsDialog,
+    SimulationOptionsDialog,
+    WelcomeDialog,
+    _AcDialog,
+)
 from .errors import get_logger, show_error
 from .inspector import DrcPanel, NetlistPanel, PropertiesPanel, drc_report_json, drc_report_text
 from .jobs_ui import JobRunner
 from .navigator import NavigatorWidget
 from .paths import examples_dir, log_file_path
 from .recovery import AutosaveManager
+from .render import RenderOptions, save_cross_section_image, save_layout_image
+from .session import DocumentSession
 from .settings import AppSettings
 from .theme import app_icon_path, apply_theme
 from .waveform import WaveformDialog
@@ -79,17 +96,11 @@ def _spice_text(nl: Netlist) -> str:
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.layout = Layout(name="untitled")
-        self.tech = rules_for_layout()
-        self.path: Path | None = None
-        self.document = LayoutDocument(self.layout, self.tech, self)
+        self.actions = ActionRegistry(self, self._std_icon)
+        self.session = DocumentSession(Layout(name="untitled"), rules_for_layout(), self)
+        self.document = self.session.document
         self.settings = AppSettings()
         self.autosave = AutosaveManager(self.document, self)
-        self.violations: list[Violation] = []
-        self.last_netlist: Netlist | None = None
-        self.last_result: SimulationResult | None = None
-        self.last_ac = None
-        self._last_result_stale = False
         self.job_runner = JobRunner(self)
         self._active_job_id = ""
         self._active_job_kind = ""
@@ -109,6 +120,10 @@ class MainWindow(QMainWindow):
         self.document.changed.connect(self._on_document_changed)
         self.document.dirty_changed.connect(self._on_dirty_changed)
         self.document.results_invalidated.connect(self._invalidate_results)
+        self.document.undo_stack.canUndoChanged.connect(self._update_undo_actions)
+        self.document.undo_stack.canRedoChanged.connect(self._update_undo_actions)
+        self.document.undo_stack.undoTextChanged.connect(self._update_undo_actions)
+        self.document.undo_stack.redoTextChanged.connect(self._update_undo_actions)
         self.job_runner.progress.connect(self._on_job_progress)
         self.job_runner.finished.connect(self._on_job_finished)
         self.job_runner.failed.connect(self._on_job_failed)
@@ -125,6 +140,38 @@ class MainWindow(QMainWindow):
     @property
     def dirty(self) -> bool:
         return self.document.dirty
+
+    @property
+    def layout(self) -> Layout:
+        return self.session.layout
+
+    @property
+    def tech(self) -> Technology:
+        return self.session.tech
+
+    @property
+    def path(self) -> Path | None:
+        return self.session.path
+
+    @path.setter
+    def path(self, value: Path | None) -> None:
+        self.session.set_path(value)
+
+    @property
+    def violations(self) -> list[Violation]:
+        return self.session.violations
+
+    @property
+    def last_netlist(self) -> Netlist | None:
+        return self.session.netlist
+
+    @property
+    def last_result(self) -> SimulationResult | None:
+        return self.session.simulation
+
+    @property
+    def last_ac(self) -> dict | None:
+        return self.session.ac
 
     def _build_ui(self) -> None:
         self.canvas = LayoutCanvas(self.layout, self.tech, self, document=self.document)
@@ -169,49 +216,61 @@ class MainWindow(QMainWindow):
         return self.style().standardIcon(pixmap) if pixmap is not None else QIcon()
 
     def _action(
-        self, text: str, slot, shortcut: str | None = None, checkable: bool = False, icon: str | None = None
+        self,
+        action_id: str,
+        text: str,
+        slot,
+        shortcut: str | None = None,
+        checkable: bool = False,
+        icon: str | None = None,
     ) -> QAction:
-        action = QAction(text, self)
-        action.setCheckable(checkable)
-        if shortcut:
-            action.setShortcut(QKeySequence(shortcut))
-        if icon:
-            action.setIcon(self._std_icon(icon))
-        action.setToolTip(text.replace("&", ""))
-        action.triggered.connect(slot)
-        return action
+        return self.actions.register(
+            action_id,
+            text,
+            slot,
+            shortcut=shortcut,
+            checkable=checkable,
+            icon=icon,
+        )
 
     def _build_actions(self) -> None:
-        self.act_new = self._action("&New", self.new_layout, "Ctrl+N", icon="SP_FileIcon")
-        self.act_open = self._action("&Open...", self.open_dialog, "Ctrl+O", icon="SP_DialogOpenButton")
-        self.act_save = self._action("&Save", self.save_file, "Ctrl+S", icon="SP_DialogSaveButton")
-        self.act_save_as = self._action("Save &As...", self.save_as, "Ctrl+Shift+S")
-        self.act_export_cif = self._action("Export &CIF...", self.export_cif)
-        self.act_export_gds = self._action("Export &GDSII...", self.export_gds)
-        self.act_rules = self._action("Load &Rule File...", self.load_rules_dialog)
-        self.act_quit = self._action("&Quit", self.close, "Ctrl+Q")
+        self.act_new = self._action("file.new", "&New", self.new_layout, "Ctrl+N", icon="SP_FileIcon")
+        self.act_open = self._action("file.open", "&Open...", self.open_dialog, "Ctrl+O", icon="SP_DialogOpenButton")
+        self.act_save = self._action("file.save", "&Save", self.save_file, "Ctrl+S", icon="SP_DialogSaveButton")
+        self.act_save_as = self._action("file.save_as", "Save &As...", self.save_as, "Ctrl+Shift+S")
+        self.act_export_cif = self._action("file.export_cif", "Export &CIF...", self.export_cif)
+        self.act_export_gds = self._action("file.export_gds", "Export &GDSII...", self.export_gds)
+        self.act_export_image = self._action("file.export_image", "Export &Image...", self.export_image)
+        self.act_rules = self._action("file.rules", "Load &Rule File...", self.load_rules_dialog)
+        self.act_quit = self._action("file.quit", "&Quit", self.close, "Ctrl+Q")
 
-        self.act_undo = self._action("&Undo", self.undo, "Ctrl+Z", icon="SP_ArrowBack")
-        self.act_redo = self._action("&Redo", self.redo, "Ctrl+Y", icon="SP_ArrowForward")
-        self.act_delete = self._action("&Delete selection", self.canvas.delete_selected, "Del", icon="SP_TrashIcon")
-        self.act_copy = self._action("&Copy", self.canvas.copy_selected, "Ctrl+C")
-        self.act_cut = self._action("Cu&t", self.canvas.cut_selected, "Ctrl+X")
-        self.act_paste = self._action("&Paste", self.canvas.paste, "Ctrl+V")
-        self.act_duplicate = self._action("&Duplicate", self.canvas.duplicate_selected, "Ctrl+Shift+D")
-        self.act_select_all = self._action("Select &All", self.canvas.select_all, "Ctrl+A")
+        self.act_undo = self._action("edit.undo", "&Undo", self.undo, "Ctrl+Z", icon="SP_ArrowBack")
+        self.act_redo = self._action("edit.redo", "&Redo", self.redo, "Ctrl+Y", icon="SP_ArrowForward")
+        self.act_delete = self._action(
+            "edit.delete", "&Delete selection", self.canvas.delete_selected, "Del", icon="SP_TrashIcon"
+        )
+        self.act_copy = self._action("edit.copy", "&Copy", self.canvas.copy_selected, "Ctrl+C")
+        self.act_cut = self._action("edit.cut", "Cu&t", self.canvas.cut_selected, "Ctrl+X")
+        self.act_paste = self._action("edit.paste", "&Paste", self.canvas.paste, "Ctrl+V")
+        self.act_duplicate = self._action(
+            "edit.duplicate", "&Duplicate", self.canvas.duplicate_selected, "Ctrl+Shift+D"
+        )
+        self.act_select_all = self._action("edit.select_all", "Select &All", self.canvas.select_all, "Ctrl+A")
 
-        self.act_zoom_in = self._action("Zoom &In", lambda: self._zoom(1.25), "Ctrl+=")
-        self.act_zoom_out = self._action("Zoom &Out", lambda: self._zoom(1 / 1.25), "Ctrl+-")
-        self.act_fit = self._action("&Fit view", self.canvas.fit, "F")
-        self.act_fit_selection = self._action("Fit &Selection", self.fit_selection, "Shift+F")
-        self.act_zoom_reset = self._action("Zoom &100%", self.zoom_reset, "Ctrl+0")
-        self.act_goto = self._action("&Go to Coordinate...", self.go_to_coordinate, "Ctrl+G")
-        self.act_grid = self._action("Show &Grid", self._toggle_grid, "G", checkable=True)
+        self.act_zoom_in = self._action("view.zoom_in", "Zoom &In", lambda: self._zoom(1.25), "Ctrl+=")
+        self.act_zoom_out = self._action("view.zoom_out", "Zoom &Out", lambda: self._zoom(1 / 1.25), "Ctrl+-")
+        self.act_fit = self._action("view.fit", "&Fit view", self.canvas.fit, "F")
+        self.act_fit_selection = self._action("view.fit_selection", "Fit &Selection", self.fit_selection, "Shift+F")
+        self.act_zoom_reset = self._action("view.zoom_reset", "Zoom &100%", self.zoom_reset, "Ctrl+0")
+        self.act_goto = self._action("view.goto", "&Go to Coordinate...", self.go_to_coordinate, "Ctrl+G")
+        self.act_grid = self._action("view.grid", "Show &Grid", self._toggle_grid, "G", checkable=True)
         self.act_grid.setChecked(True)
 
-        self.act_select = self._action("&Select", lambda: self._set_tool("select"), "Esc", checkable=True)
-        self.act_draw = self._action("&Rectangle", lambda: self._set_tool("draw"), "R", checkable=True)
-        self.act_ruler = self._action("&Ruler", lambda: self._set_tool("ruler"), "M", checkable=True)
+        self.act_select = self._action(
+            "tools.select", "&Select", lambda: self._set_tool("select"), "Esc", checkable=True
+        )
+        self.act_draw = self._action("tools.draw", "&Rectangle", lambda: self._set_tool("draw"), "R", checkable=True)
+        self.act_ruler = self._action("tools.ruler", "&Ruler", lambda: self._set_tool("ruler"), "M", checkable=True)
         tool_group = QActionGroup(self)
         tool_group.setExclusive(True)
         tool_group.addAction(self.act_select)
@@ -219,36 +278,53 @@ class MainWindow(QMainWindow):
         tool_group.addAction(self.act_ruler)
         self.act_select.setChecked(True)
 
-        self.act_drc = self._action("Design Rule &Checker", lambda: self.run_drc(), "Ctrl+D")
-        self.act_next_violation = self._action("&Next DRC Violation", self._next_violation, "F8")
-        self.act_prev_violation = self._action("&Previous DRC Violation", self._prev_violation, "Shift+F8")
-        self.act_export_drc = self._action("Export DRC &Report...", self.export_drc_report)
-        self.act_extract = self._action("&Extract Netlist", lambda: self.run_extract(), "Ctrl+E")
+        self.act_drc = self._action("tools.drc", "Design Rule &Checker", lambda: self.run_drc(), "Ctrl+D")
+        self.act_next_violation = self._action(
+            "tools.next_violation", "&Next DRC Violation", self._next_violation, "F8"
+        )
+        self.act_prev_violation = self._action(
+            "tools.prev_violation", "&Previous DRC Violation", self._prev_violation, "Shift+F8"
+        )
+        self.act_export_drc = self._action("tools.export_drc", "Export DRC &Report...", self.export_drc_report)
+        self.act_extract = self._action("tools.extract", "&Extract Netlist", lambda: self.run_extract(), "Ctrl+E")
         self.act_simulate = self._action(
-            "Run &Simulation", lambda: self.run_simulate(True), "Ctrl+R", icon="SP_MediaPlay"
+            "tools.simulate",
+            "Run &Simulation",
+            lambda: self.run_simulate(True),
+            "Ctrl+R",
+            icon="SP_MediaPlay",
         )
-        self.act_op = self._action("DC Operating &Point", self.show_operating_point)
-        self.act_ac = self._action("&AC Analysis...", self.show_ac_analysis)
-        self.act_measure = self._action("&Measure Waveforms", self.show_measurements)
-        self.act_fft = self._action("&FFT Spectrum", self.show_fft)
-        self.act_parasitics = self._action("Estimate &Parasitics", self.show_parasitics)
-        self.act_export_spice = self._action("Export &SPICE Deck...", self.export_spice_dialog)
+        self.act_op = self._action("tools.op", "DC Operating &Point", self.show_operating_point)
+        self.act_ac = self._action("tools.ac", "&AC Analysis...", self.show_ac_analysis)
+        self.act_measure = self._action("tools.measure", "&Measure Waveforms", self.show_measurements)
+        self.act_fft = self._action("tools.fft", "&FFT Spectrum", self.show_fft)
+        self.act_parasitics = self._action("tools.parasitics", "Estimate &Parasitics", self.show_parasitics)
+        self.act_export_spice = self._action("tools.export_spice", "Export &SPICE Deck...", self.export_spice_dialog)
         self.act_cross_section = self._action(
-            "Cross-&Section", self.toggle_cross_section, "Ctrl+Shift+X", checkable=True
+            "view.cross_section", "Cross-&Section", self.toggle_cross_section, "Ctrl+Shift+X", checkable=True
         )
-        self.act_verilog = self._action("Compile &Verilog...", self.compile_verilog_dialog)
-        self.act_one_line = self._action("Compile &One Line...", self.compile_one_line_dialog)
-        self.act_theme_system = self._action("Follow &System", lambda: self.set_theme_mode("system"), checkable=True)
-        self.act_theme_light = self._action("&Light", lambda: self.set_theme_mode("light"), checkable=True)
-        self.act_theme_dark = self._action("&Dark", lambda: self.set_theme_mode("dark"), checkable=True)
+        self.act_undo_history = self._action(
+            "view.undo_history", "Undo &History", self.toggle_undo_history, checkable=True
+        )
+        self.act_verilog = self._action("tools.verilog", "Compile &Verilog...", self.compile_verilog_dialog)
+        self.act_one_line = self._action("tools.one_line", "Compile &One Line...", self.compile_one_line_dialog)
+        self.act_theme_system = self._action(
+            "view.theme_system", "Follow &System", lambda: self.set_theme_mode("system"), checkable=True
+        )
+        self.act_theme_light = self._action(
+            "view.theme_light", "&Light", lambda: self.set_theme_mode("light"), checkable=True
+        )
+        self.act_theme_dark = self._action(
+            "view.theme_dark", "&Dark", lambda: self.set_theme_mode("dark"), checkable=True
+        )
         self.theme_group = QActionGroup(self)
         self.theme_group.setExclusive(True)
         for action in (self.act_theme_system, self.act_theme_light, self.act_theme_dark):
             self.theme_group.addAction(action)
-        self.act_welcome = self._action("&Welcome and Samples", self.show_welcome)
-        self.act_shortcuts = self._action("&Keyboard Shortcuts", self.show_shortcuts, "F1")
-        self.act_about = self._action("&About SiliconCanvas", self.show_about)
-        self.act_cancel_job = self._action("Cancel Running &Job", self.cancel_job)
+        self.act_welcome = self._action("help.welcome", "&Welcome and Samples", self.show_welcome)
+        self.act_shortcuts = self._action("help.shortcuts", "&Keyboard Shortcuts", self.show_shortcuts, "F1")
+        self.act_about = self._action("help.about", "&About SiliconCanvas", self.show_about)
+        self.act_cancel_job = self._action("tools.cancel_job", "Cancel Running &Job", self.cancel_job)
         self.act_cancel_job.setEnabled(False)
 
     def _build_menus(self) -> None:
@@ -261,6 +337,7 @@ class MainWindow(QMainWindow):
             self.act_save_as,
             self.act_export_cif,
             self.act_export_gds,
+            self.act_export_image,
         ):
             m_file.addAction(a)
         self.recent_menu = m_file.addMenu("Open &Recent")
@@ -280,7 +357,7 @@ class MainWindow(QMainWindow):
         for a in (self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_fit_selection, self.act_zoom_reset):
             m_view.addAction(a)
         m_view.addSeparator()
-        for a in (self.act_grid, self.act_cross_section, self.act_goto):
+        for a in (self.act_grid, self.act_cross_section, self.act_goto, self.act_undo_history):
             m_view.addAction(a)
         m_theme = m_view.addMenu("&Theme")
         for a in (self.act_theme_system, self.act_theme_light, self.act_theme_dark):
@@ -333,6 +410,7 @@ class MainWindow(QMainWindow):
         self._build_navigator_dock()
         self._build_layers_dock()
         self._build_cross_section_dock()
+        self._build_history_dock()
         dock = QDockWidget("Inspector", self)
         dock.setObjectName("inspectorDock")
         dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
@@ -347,6 +425,7 @@ class MainWindow(QMainWindow):
         self.drc_panel.violationActivated.connect(self._focus_violation)
         self.drc_panel.exportRequested.connect(self.export_drc_report)
         self.drc_panel.overlaysToggled.connect(self._set_overlays_visible)
+        self.drc_panel.waiverUpdated.connect(self._on_waiver_updated)
         tabs.addTab(self.drc_panel, "DRC")
         self.drc_summary = self.drc_panel.summary_label
 
@@ -450,17 +529,60 @@ class MainWindow(QMainWindow):
     def _build_cross_section_dock(self) -> None:
         dock = QDockWidget("Cross-section", self)
         dock.setObjectName("crossSectionDock")
-        self.cross_section = CrossSectionWidget(self.layout, self.tech, self)
-        dock.setWidget(self.cross_section)
+        container = QWidget(self)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(4, 4, 4, 0)
+        layout.setSpacing(4)
+        button_row = QHBoxLayout()
+        button_row.addStretch(1)
+        self.cross_section_export_button = QPushButton("Export image...", container)
+        self.cross_section_export_button.clicked.connect(self.export_cross_section_image)
+        button_row.addWidget(self.cross_section_export_button)
+        layout.addLayout(button_row)
+        self.cross_section = CrossSectionWidget(self.layout, self.tech, container)
+        layout.addWidget(self.cross_section, 1)
+        dock.setWidget(container)
         dock.setAllowedAreas(Qt.DockWidgetArea.BottomDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
         dock.hide()
         self.cross_section_dock = dock
-        dock.setMaximumHeight(340)
+        dock.setMaximumHeight(380)
+
+    def _build_history_dock(self) -> None:
+        dock = QDockWidget("History", self)
+        dock.setObjectName("historyDock")
+        self.history_view = QUndoView(self.document.undo_stack, self)
+        self.history_view.setEmptyLabel("No edits yet")
+        dock.setWidget(self.history_view)
+        dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        dock.hide()
+        self.history_dock = dock
+        dock.visibilityChanged.connect(self._history_visibility_changed)
+
+    def toggle_undo_history(self) -> None:
+        show = self.act_undo_history.isChecked()
+        self.history_dock.setVisible(show)
+        if show:
+            self.history_dock.raise_()
+
+    def _history_visibility_changed(self, visible: bool) -> None:
+        if hasattr(self, "act_undo_history"):
+            self.act_undo_history.setChecked(visible)
+
+    def _update_undo_actions(self, *_args) -> None:
+        stack = self.document.undo_stack
+        can_undo = stack.canUndo()
+        can_redo = stack.canRedo()
+        undo_text = stack.undoText().strip()
+        redo_text = stack.redoText().strip()
+        self.act_undo.setEnabled(can_undo)
+        self.act_redo.setEnabled(can_redo)
+        self.act_undo.setText(f"&Undo {undo_text}" if can_undo and undo_text else "&Undo")
+        self.act_redo.setText(f"&Redo {redo_text}" if can_redo and redo_text else "&Redo")
 
     def _sync_actions(self) -> None:
-        self.act_undo.setEnabled(self.document.undo_stack.canUndo())
-        self.act_redo.setEnabled(self.document.undo_stack.canRedo())
+        self._update_undo_actions()
         self.status_layer_label.setText(f"Layer: {self.canvas.active_layer}")
         self._update_info()
 
@@ -586,16 +708,7 @@ class MainWindow(QMainWindow):
                 self.open_path(path)
 
     def show_shortcuts(self) -> None:
-        rows: list[tuple[str, str]] = []
-        seen: set[str] = set()
-        for action in self.findChildren(QAction):
-            shortcut = action.shortcut().toString()
-            text = action.text().replace("&", "").strip()
-            if not shortcut or not text or shortcut in seen:
-                continue
-            seen.add(shortcut)
-            rows.append((text, shortcut))
-        rows.sort(key=lambda item: item[0].casefold())
+        rows = self.actions.shortcuts()
         dialog = ShortcutsDialog(rows, self)
         dialog.show()
         self._shortcuts_dialog = dialog
@@ -865,10 +978,8 @@ class MainWindow(QMainWindow):
         layout, original = self.autosave.load_snapshot()
         if layout is None:
             return False
-        self.path = original
-        self.tech = rules_for_layout(original, None) if original else rules_for_layout()
-        self.layout = layout
-        self._replace_layout(layout, dirty=True)
+        tech = rules_for_layout(original, None) if original else rules_for_layout()
+        self._replace_layout(layout, dirty=True, tech=tech, path=original)
         self.autosave.clear()
         self.statusBar().showMessage("Recovered autosaved layout")
         return True
@@ -890,6 +1001,7 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def _on_document_changed(self) -> None:
+        self.canvas.reconcile_selection()
         self.canvas.update()
         self._refresh_layer_palette()
         if hasattr(self, "properties_panel"):
@@ -904,11 +1016,7 @@ class MainWindow(QMainWindow):
         self._sync_actions()
 
     def _invalidate_results(self) -> None:
-        self.violations = []
-        self.last_netlist = None
-        self.last_result = None
-        self.last_ac = None
-        self._last_result_stale = False
+        self.session.clear_results()
         if hasattr(self, "drc_panel"):
             self.drc_panel.clear("Layout changed. Run DRC again.")
         if hasattr(self, "netlist_panel"):
@@ -917,11 +1025,19 @@ class MainWindow(QMainWindow):
         self.canvas.clear_net_highlight()
         self.canvas.update()
 
-    def _replace_layout(self, layout: Layout, keep_view: bool = False, dirty: bool = False) -> None:
-        self.layout = layout
-        self.canvas.set_layout(layout, self.tech, keep_view=keep_view)
-        self.document.replace_layout(layout, self.tech, path=self.path, dirty=dirty)
-        self.violations = []
+    def _replace_layout(
+        self,
+        layout: Layout,
+        keep_view: bool = False,
+        dirty: bool = False,
+        tech: Technology | None = None,
+        path: Path | None = None,
+    ) -> None:
+        target_tech = tech if tech is not None else self.tech
+        self.canvas.set_layout(layout, target_tech, keep_view=keep_view)
+        self.document.replace_layout(layout, target_tech, path=path, dirty=dirty)
+        self.session.load_waivers(path)
+        self.session.clear_results()
         if hasattr(self, "drc_panel"):
             self.drc_panel.clear("No DRC run yet.")
             self.netlist_panel.clear_netlist()
@@ -929,7 +1045,7 @@ class MainWindow(QMainWindow):
         self.canvas.clear_net_highlight()
         self.inspector_tabs.setCurrentIndex(0)
         if hasattr(self, "cross_section"):
-            self.cross_section.set_layout(layout, self.tech)
+            self.cross_section.set_layout(layout, target_tech)
         self._title()
         self._sync_actions()
 
@@ -969,11 +1085,10 @@ class MainWindow(QMainWindow):
     def new_layout(self) -> None:
         if not self.maybe_save_changes():
             return
-        self.path = None
-        self.layout = Layout(name="untitled")
-        self.tech = rules_for_layout()
+        layout = Layout(name="untitled")
+        tech = rules_for_layout()
         self.autosave.clear()
-        self._replace_layout(self.layout, dirty=False)
+        self._replace_layout(layout, dirty=False, tech=tech, path=None)
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
@@ -1015,11 +1130,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, RuntimeError) as exc:
             show_error(self, "Open layout", exc, f"Failed to open {path}")
             return False
-        self.path = path
-        self.tech = tech
-        self.layout = layout
-        self.netlist_panel.clear_netlist()
-        self._replace_layout(layout, dirty=False)
+        self._replace_layout(layout, dirty=False, tech=tech, path=path)
         self.settings.add_recent_file(path)
         self.settings.set_last_directory(path.parent)
         self._rebuild_recent_menu()
@@ -1076,8 +1187,11 @@ class MainWindow(QMainWindow):
             ) = old
             show_error(self, "Save layout", exc, f"Could not save {path}")
             return False
-        self.path = path
         self.document.set_path(path)
+        try:
+            self.session.persist_waivers()
+        except OSError as exc:
+            show_error(self, "DRC waivers", exc, f"Could not save DRC waivers beside {path}")
         self.document.mark_clean()
         self.settings.add_recent_file(path)
         self.settings.set_last_directory(path.parent)
@@ -1115,6 +1229,105 @@ class MainWindow(QMainWindow):
                 return
             self.statusBar().showMessage(f"Exported GDSII {p}")
 
+    def _export_region_bounds(self, region: str) -> tuple[float, float, float, float] | None:
+        if region == "selection":
+            selected = self.canvas.selected_rects()
+            if selected:
+                x0 = min(rect.x for rect in selected)
+                y0 = min(rect.y for rect in selected)
+                x1 = max(rect.x2 for rect in selected)
+                y1 = max(rect.y2 for rect in selected)
+                return float(x0), float(y0), float(x1), float(y1)
+            return None
+        if region == "view":
+            width = max(1, self.canvas.width())
+            height = max(1, self.canvas.height())
+            x0, y0 = self.canvas.screen_to_world(0, 0)
+            x1, y1 = self.canvas.screen_to_world(width, height)
+            return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+        return None
+
+    def export_image(self) -> None:
+        dialog = ImageExportDialog(
+            has_selection=bool(self.canvas.selected_rects()),
+            has_overlays=bool(self.violations),
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        extension = dialog.format
+        if self.path:
+            default = self.path.with_suffix(f".{extension}")
+        else:
+            default = Path(f"{self.layout.name}.{extension}")
+        filter_map = {
+            "png": "PNG (*.png)",
+            "svg": "SVG (*.svg)",
+            "pdf": "PDF (*.pdf)",
+        }
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Image", str(default), f"{filter_map[extension]};;All files (*)"
+        )
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() not in (".png", ".svg", ".pdf"):
+            target = target.with_suffix(f".{extension}")
+        overlays = []
+        if dialog.show_overlays:
+            overlays = [(v.x, v.y, v.w, v.h, v.rule) for v in self.violations]
+        options = RenderOptions(
+            bounds=self._export_region_bounds(dialog.region),
+            width=dialog.width,
+            theme="dark" if dialog.background == "dark" else "light",
+            transparent=dialog.background == "transparent",
+            visible_layers=set(self.canvas.visible_layers),
+            show_grid=dialog.show_grid,
+            show_labels=dialog.show_labels,
+            show_components=dialog.show_components,
+            overlays=overlays,
+        )
+        try:
+            width, height = save_layout_image(target, self.layout, self.tech, options)
+        except (OSError, ValueError, RuntimeError) as exc:
+            show_error(self, "Export Image", exc, f"Could not export {target}")
+            return
+        self.statusBar().showMessage(f"Exported {target.name} ({width}x{height})")
+
+    def export_cross_section_image(self) -> None:
+        default = (
+            str(self.path.with_suffix(".cross-section.png")) if self.path else f"{self.layout.name}-cross-section.png"
+        )
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export cross-section image",
+            default,
+            "PNG (*.png);;SVG (*.svg);;PDF (*.pdf)",
+        )
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() not in (".png", ".svg", ".pdf"):
+            if "SVG" in selected_filter:
+                extension = ".svg"
+            elif "PDF" in selected_filter:
+                extension = ".pdf"
+            else:
+                extension = ".png"
+            target = target.with_suffix(extension)
+        try:
+            width, height = save_cross_section_image(
+                target,
+                self.layout,
+                self.tech,
+                axis=self.cross_section.axis,
+                position=self.cross_section.position,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            show_error(self, "Export cross-section image", exc, f"Could not export {target}")
+            return
+        self.statusBar().showMessage(f"Exported cross-section {target.name} ({width}x{height})")
+
     def load_rules_dialog(self) -> None:
         start = self.settings.last_directory("files/last_rules_dir") or str(Path.cwd())
         path, _ = QFileDialog.getOpenFileName(self, "Load rule file", start, "Rule files (*.rul *.RUL);;All files (*)")
@@ -1129,7 +1342,6 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Loaded technology: {self.tech.name}")
 
     def set_technology(self, tech: Technology) -> None:
-        self.tech = tech
         self.canvas.tech = tech
         self.document.set_technology(tech)
         if hasattr(self, "cross_section"):
@@ -1150,6 +1362,19 @@ class MainWindow(QMainWindow):
     def _set_overlays_visible(self, visible: bool) -> None:
         self.canvas.show_overlays = bool(visible)
         self.canvas.update()
+
+    def _on_waiver_updated(self, violation: Violation, status: str, reason: str) -> None:
+        if status == "waived":
+            self.session.waiver_store.set_waiver(violation, reason)
+        else:
+            self.session.waiver_store.remove_waiver(violation)
+        try:
+            target = self.session.persist_waivers()
+        except OSError as exc:
+            show_error(self, "DRC waivers", exc, "Could not save DRC waivers")
+            return
+        if target is not None:
+            self.statusBar().showMessage(f"DRC waivers saved: {target}")
 
     def _device_activated(self, device) -> None:
         x, y, w, h = self.netlist_panel.device_bbox(device)
@@ -1178,9 +1403,16 @@ class MainWindow(QMainWindow):
             return
         target = Path(path)
         as_json = target.suffix.lower() == ".json" or "json" in selected_filter.lower()
-        violations = self.drc_panel.filtered_violations()
+        rows = self.drc_panel.filtered_rows()
+        violations = [row[0] for row in rows]
+        statuses = [row[1] for row in rows]
+        reasons = [row[2] for row in rows]
         try:
-            text = drc_report_json(violations) if as_json else drc_report_text(violations)
+            text = (
+                drc_report_json(violations, statuses, reasons)
+                if as_json
+                else drc_report_text(violations, statuses, reasons)
+            )
             atomic_write_text(target, text)
         except OSError as exc:
             show_error(self, "Export DRC report", exc, f"Could not export {target}")
@@ -1287,16 +1519,21 @@ class MainWindow(QMainWindow):
     def _handle_job_result(self, kind: str, data: dict, stale: bool) -> None:
         suffix = " (stale: layout changed)" if stale else ""
         if kind == "drc":
-            self.violations = violations_from_wire(data)
-            self.canvas.overlays = [(v.x, v.y, v.w, v.h, v.rule) for v in self.violations]
+            violations = violations_from_wire(data)
+            self.session.violations = violations
+            statuses = self.session.waiver_store.statuses(violations)
+            reasons = self.session.waiver_store.reasons(violations)
+            self.canvas.overlays = [(v.x, v.y, v.w, v.h, v.rule) for v in violations]
             self.drc_panel.overlay_check.setChecked(True)
             self.canvas.show_overlays = True
-            self.drc_panel.set_violations(self.violations, stale=stale)
+            self.drc_panel.set_violations(violations, stale=stale, statuses=statuses, reasons=reasons)
             self.inspector_tabs.setCurrentIndex(1)
             self.canvas.update()
-            self.statusBar().showMessage(f"DRC: {len(self.violations)} violation(s){suffix}")
+            waived = statuses.count("waived")
+            waived_text = f", {waived} waived" if waived else ""
+            self.statusBar().showMessage(f"DRC: {len(violations)} violation(s){waived_text}{suffix}")
         elif kind == "extract":
-            self.last_netlist = netlist_from_wire(data, self.tech.lambda_um)
+            self.session.netlist = netlist_from_wire(data, self.tech.lambda_um)
             self.netlist_panel.set_netlist(self.last_netlist, _spice_text(self.last_netlist), self.tech.lambda_um)
             self.inspector_tabs.setCurrentIndex(2)
             self.statusBar().showMessage(
@@ -1305,8 +1542,8 @@ class MainWindow(QMainWindow):
             )
         elif kind == "simulate":
             result = simulation_result_from_wire(data)
-            self.last_result = result
-            self._last_result_stale = stale
+            self.session.simulation = result
+            self.session.result_stale = stale
             self.statusBar().showMessage(
                 f"Simulation: {len(result.time_ns) - 1} steps, converged={result.converged}, "
                 f"warnings={len(result.warnings)}{suffix}"
@@ -1316,24 +1553,24 @@ class MainWindow(QMainWindow):
                 dlg.show()
                 self._waveform_dialog = dlg
         elif kind == "op":
-            self._render_operating_point(data, suffix)
+            self._render_operating_point(data, stale=stale)
             self.statusBar().showMessage(f"DC operating point complete{suffix}")
         elif kind == "ac":
-            self.last_ac = data
-            self._render_ac(data, suffix)
+            self.session.ac = data
+            self._render_ac(data, stale=stale)
             self.statusBar().showMessage(f"AC analysis complete{suffix}")
         elif kind == "measure":
-            self.last_result = simulation_result_from_wire(data["simulation"])
-            self._last_result_stale = stale
-            self._render_measurements(data.get("signals", {}), bool(data.get("converged", True)), suffix)
+            self.session.simulation = simulation_result_from_wire(data["simulation"])
+            self.session.result_stale = stale
+            self._render_measurements(data.get("signals", {}), bool(data.get("converged", True)), stale=stale)
             self.statusBar().showMessage(f"Measurements complete{suffix}")
         elif kind == "fft":
-            self.last_result = simulation_result_from_wire(data["simulation"])
-            self._last_result_stale = stale
-            self._render_fft(data.get("signals", {}), bool(data.get("converged", True)), suffix)
+            self.session.simulation = simulation_result_from_wire(data["simulation"])
+            self.session.result_stale = stale
+            self._render_fft(data.get("signals", {}), bool(data.get("converged", True)), stale=stale)
             self.statusBar().showMessage(f"FFT complete{suffix}")
         elif kind == "parasitics":
-            self._render_parasitics(data, suffix)
+            self._render_parasitics(data, stale=stale)
             self.statusBar().showMessage(f"Parasitics complete{suffix}")
 
     def _on_job_failed(self, job_id: str, kind: str, message: str, details: str) -> None:
@@ -1423,9 +1660,7 @@ class MainWindow(QMainWindow):
             raise ValueError("; ".join(errors[:3]))
         layout = compile_verilog(module, self.tech)
         layout.name = path.stem
-        self.path = out
-        self.layout = layout
-        self._replace_layout(layout, dirty=out is None)
+        self._replace_layout(layout, dirty=out is None, tech=self.tech, path=out)
         if out is not None:
             self._write_msk(out)
         return layout
@@ -1444,9 +1679,7 @@ class MainWindow(QMainWindow):
             show_error(self, "Cell compiler", exc, "Could not compile the equation")
             return
         layout.name = "compiled"
-        self.path = None
-        self.layout = layout
-        self._replace_layout(layout, dirty=True)
+        self._replace_layout(layout, dirty=True, tech=self.tech, path=None)
 
     # ------------------------------------------------------------------
     # Analysis helpers
@@ -1515,62 +1748,45 @@ class MainWindow(QMainWindow):
         if wait:
             self.wait_for_job()
 
-    def _render_operating_point(self, data: dict, suffix: str = "") -> None:
-        lines = [
-            f"DC operating point for {self._active_layout_name}",
-            f"Converged: {data.get('converged', True)}",
-        ]
-        for warning in data.get("warnings", []):
-            lines.append(f"warning: {warning}")
-        lines.append("")
-        lines.append("Node voltages (V):")
-        for name, value in data.get("voltages", {}).items():
-            lines.append(f"  {name:16s} {value:.6g}")
-        lines.append("")
-        lines.append("Device currents (A):")
-        for name, value in data.get("currents", {}).items():
-            lines.append(f"  {name:16s} {value:.6g}")
-        self._report("DC Operating Point" + suffix, "\n".join(lines))
+    def _show_analysis_window(self, window) -> None:
+        self.session.analysis_windows.append(window)
+        self._report_dialog = window
+        window.show()
 
-    def _render_ac(self, data: dict, suffix: str = "") -> None:
-        lines = [f"Small-signal AC analysis of {self._active_layout_name}"]
-        for warning in data.get("warnings", []):
-            lines.append(f"warning: {warning}")
-        plot_nets = data.get("plot_nets", [])
-        frequencies = data.get("frequencies_hz", [])
-        magnitudes = data.get("magnitudes", {})
-        lines.append(f"{'freq(Hz)':>14s}" + "".join(f"{name:>16s}" for name in plot_nets))
-        for index, freq in enumerate(frequencies):
-            lines.append(f"{freq:14.5g}" + "".join(f"{magnitudes[name][index]:16.6g}" for name in plot_nets))
-        self._report("AC Analysis" + suffix, "\n".join(lines))
+    def _render_operating_point(self, data: dict, stale: bool = False) -> None:
+        self._show_analysis_window(
+            OperatingPointWindow(data, layout_name=self._active_layout_name, stale=stale, parent=self)
+        )
 
-    def _render_measurements(self, signals: dict, converged: bool, suffix: str = "") -> None:
-        lines = [
-            f"Waveform measurements for {self._active_layout_name}",
-            f"Converged: {converged}",
-        ]
-        for name, values in signals.items():
-            lines.append(f"  {name}:")
-            for key, value in values.items():
-                lines.append(f"    {key:14s} {value if value is not None else 'n/a'}")
-        self._report("Measurements" + suffix, "\n".join(lines))
+    def _render_ac(self, data: dict, stale: bool = False) -> None:
+        self._show_analysis_window(AcWindow(data, layout_name=self._active_layout_name, stale=stale, parent=self))
 
-    def _render_fft(self, signals: dict, converged: bool, suffix: str = "") -> None:
-        lines = [
-            f"FFT spectrum for {self._active_layout_name}",
-            f"Converged: {converged}",
-        ]
-        for name, spectrum in signals.items():
-            lines.append(f"  {name}:")
-            for item in spectrum.get("dominant", []):
-                lines.append(f"    {item['frequency_hz']:14.6g} Hz  magnitude={item['magnitude']:.6g}")
-        self._report("FFT Spectrum" + suffix, "\n".join(lines))
+    def _render_measurements(self, signals: dict, converged: bool, stale: bool = False) -> None:
+        self._show_analysis_window(
+            MeasurementWindow(
+                signals,
+                converged=converged,
+                layout_name=self._active_layout_name,
+                stale=stale,
+                parent=self,
+            )
+        )
 
-    def _render_parasitics(self, data: dict, suffix: str = "") -> None:
-        lines = [f"Estimated parasitics for {self._active_layout_name}"]
-        for layer, entry in data.items():
-            lines.append(f"  {layer:4s} resistance={entry['squares_resistance_ohm']:g} ohm  cap={entry['cap_f']:g} F")
-        self._report("Parasitics" + suffix, "\n".join(lines))
+    def _render_fft(self, signals: dict, converged: bool, stale: bool = False) -> None:
+        self._show_analysis_window(
+            FftWindow(
+                signals,
+                converged=converged,
+                layout_name=self._active_layout_name,
+                stale=stale,
+                parent=self,
+            )
+        )
+
+    def _render_parasitics(self, data: dict, stale: bool = False) -> None:
+        self._show_analysis_window(
+            ParasiticsWindow(data, layout_name=self._active_layout_name, stale=stale, parent=self)
+        )
 
     def export_spice_dialog(self) -> None:
         if not self._require_layout():
@@ -1598,11 +1814,6 @@ class MainWindow(QMainWindow):
             self.cross_section.set_layout(self.layout, self.tech)
             self.resizeDocks([self.cross_section_dock], [300], Qt.Orientation.Vertical)
             self.cross_section_dock.raise_()
-
-    def _report(self, title: str, text: str) -> None:
-        dlg = TextReportDialog(title, text, self)
-        dlg.show()
-        self._report_dialog = dlg
 
     def show_about(self) -> None:
         QMessageBox.about(

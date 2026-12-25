@@ -39,8 +39,11 @@ def test_drc_panel_lists_violations_and_filters(qtbot):
 
     panel.search_edit.setText("Polysilicon width")
     assert panel.proxy.rowCount() == 1
+    panel.search_edit.setText("Increase PO width")
+    assert panel.proxy.rowCount() == 1
     panel.search_edit.setText("")
     assert panel.proxy.rowCount() == 3
+    assert "Increase PO width by 1 lambda" in panel.model.data(panel.model.index(0, 4), 0)
     win.close()
 
 
@@ -61,7 +64,7 @@ def test_drc_navigation_focus_and_waiver(qtbot):
     assert panel.table.currentIndex().row() == 0
 
     panel.model.set_status(0, "waived")
-    assert panel.model.data(panel.model.index(0, 4), 0) == "waived"
+    assert panel.model.data(panel.model.index(0, panel.model.STATUS_COLUMN), 0) == "waived"
     win.close()
 
 
@@ -78,7 +81,9 @@ def test_drc_overlay_toggle_and_export(qtbot, tmp_path, monkeypatch):
     win.export_drc_report()
     data = json.loads(json_path.read_text(encoding="utf-8"))
     assert len(data) == 3
-    assert {"rule", "message", "bbox"} <= set(data[0])
+    assert {"rule", "message", "bbox", "hint", "status", "waiver_reason"} <= set(data[0])
+    assert data[0]["status"] == "open"
+    assert data[0]["hint"]
 
     text_path = tmp_path / "report.txt"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(text_path), "Text (*.txt)"))
@@ -86,6 +91,7 @@ def test_drc_overlay_toggle_and_export(qtbot, tmp_path, monkeypatch):
     text = text_path.read_text(encoding="utf-8")
     assert "DRC report: 3 violation(s)" in text
     assert "r301" in text
+    assert "hint:" in text
 
     panel.rule_combo.setCurrentText("r301")
     json_path2 = tmp_path / "filtered.json"
@@ -104,3 +110,38 @@ def test_drc_results_cleared_and_marked_stale_on_edit(qtbot):
     assert win.canvas.overlays == []
     win.document.mark_clean()
     win.close()
+
+
+def test_drc_waiver_persists_in_sidecar(qtbot, tmp_path):
+    target = tmp_path / "violations.MSK"
+    target.write_bytes((FIXTURES / "violations.MSK").read_bytes())
+    sidecar = Path(f"{target}.drc-waivers.json")
+
+    win = MainWindow()
+    qtbot.addWidget(win)
+    win.open_path(target)
+    win.run_drc(wait=True)
+    panel = win.drc_panel
+    panel._apply_waiver(0, "waived", "accepted for test")
+    assert sidecar.is_file()
+    payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert payload["schema"] == 1
+    assert len(payload["waivers"]) == 1
+    assert payload["waivers"][0]["reason"] == "accepted for test"
+    assert panel.model.status(0) == "waived"
+    assert "1 waived" in win.drc_summary.text()
+    win.document.mark_clean()
+    win.close()
+
+    reopened = MainWindow()
+    qtbot.addWidget(reopened)
+    reopened.open_path(target)
+    reopened.run_drc(wait=True)
+    assert reopened.drc_panel.model.status(0) == "waived"
+    assert "1 waived" in reopened.drc_summary.text()
+
+    reopened.drc_panel._apply_waiver(0, "open", "")
+    assert not sidecar.exists()
+    assert reopened.drc_panel.model.status(0) == "open"
+    reopened.document.mark_clean()
+    reopened.close()

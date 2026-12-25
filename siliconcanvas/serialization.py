@@ -48,6 +48,7 @@ def violations_from_wire(items: list[dict]) -> list[Violation]:
                 h=int(h),
                 measured=item.get("measured"),
                 required=item.get("required"),
+                hint=str(item.get("hint", "")),
             )
         )
     return out

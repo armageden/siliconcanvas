@@ -47,6 +47,7 @@ Useful headless commands:
 ./bin/siliconcanvas ac examples/Inverter.MSK -o ac.csv
 ./bin/siliconcanvas convert examples/Inverter.MSK /tmp/Inverter.cif
 ./bin/siliconcanvas gds examples/Inverter.MSK -o /tmp/Inverter.gds
+./bin/siliconcanvas render examples/Inverter.MSK -o /tmp/Inverter.svg --drc
 ./bin/siliconcanvas compile-verilog examples/Inverter.txt -o /tmp/CompiledInv.MSK
 ```
 
@@ -65,8 +66,9 @@ Optional Linux desktop entry:
 - **Navigator** minimap shows the full layout and current viewport; click or drag it to pan.
 - **Layers** palette with search filter, color swatches, active-layer selection, show/hide checkboxes, and lock checkboxes. Hidden layers are not interactive; locked layers can be inspected but not edited. Unknown layer codes appear under an extra entry so they can still be managed.
 - Canvas with light, dark, or system theme, hover feedback, selection handles, resize handles, marquee selection, dimension preview while drawing, zoom around the cursor, middle-mouse pan, fit view, fit selection, and grid toggle.
-- Editing actions: draw, select, move, nudge, resize, delete, copy, cut, paste, duplicate, select all, and an editable **Properties** tab with layer and lambda/um geometry fields. Every edit is a QUndo command with one undo step per gesture.
+- Editing actions: draw, select, move, nudge, resize, delete, copy, cut, paste, duplicate, select all, and an editable **Properties** tab with layer and lambda/um geometry fields. Every edit is a QUndo command with one undo step per gesture. Undo and redo labels name the command, and a dockable **History** panel jumps through the undo stack.
 - Draw, select, move, nudge, and delete layer rectangles on a lambda grid; drag and drop `.MSK` or `.CIF` files onto the window to open them.
+- Image export for layouts, DRC markers, and the process cross-section to PNG, SVG, or PDF with region, background, width, label, and overlay options.
 - Save safety: atomic `.MSK` writes, Save/Discard/Cancel prompts on close, New, Open, and drop, periodic autosave with recovery on next launch, and recent-file history.
 - Error handling: uncaught GUI exceptions and file/job failures go to a log file and a dialog with copyable details instead of a traceback.
 - Ruler tool (`M`) measures lambda and micrometre distances directly on the canvas.
@@ -79,11 +81,11 @@ Optional Linux desktop entry:
 - Results are marked stale when the layout changes after a job starts.
 - **Inspector** tabs:
   - **Info**: layout summary and key hints.
-  - **DRC**: sortable/filterable violation table with rule, layer, and text filters, next/previous navigation on `F8`/`Shift+F8`, click-to-zoom, visited/waived status, marker toggle, and text/JSON report export.
+  - **DRC**: sortable/filterable violation table with rule, layer, hint, and text filters, next/previous navigation on `F8`/`Shift+F8`, click-to-zoom, and visited/waived status. Violation hints suggest concrete fixes such as increasing a width or enclosure by a lambda count. Waivers persist in a sidecar file beside the layout and appear in text/JSON report export.
   - **Netlist**: transistor/passive table with focus-on-device, net highlight on the canvas, and the extracted SPICE text.
   - **Properties**: editable layer and geometry for the current selection.
 - **Waveform window** built on pyqtgraph: signal list with show/hide checkboxes for every plotted net, zoom/pan, cursor readout, and export to CSV, `.dat`, PNG, and SVG.
-- Analysis menu: DC operating point, AC analysis, waveform measurements, FFT spectrum, parasitics estimate, SPICE deck export, and a live process cross-section view sourced from `.rul` thickness/elevation data.
+- Analysis menu: DC operating point, AC analysis, waveform measurements, FFT spectrum, and parasitics estimate open in table and plot windows with CSV, PNG, SVG, and PDF export. It also provides SPICE deck export and a live process cross-section view sourced from `.rul` thickness/elevation data.
 - **Verification of corpus layouts**: 82 layouts, 26,768 rectangles, 14 rule files, and 76/76 transistor-bearing layouts converge in the transient simulator. See [README verification notes](docs/index.md) and the local `scripts/verify.py` output.
 
 ### Formats
@@ -177,7 +179,8 @@ siliconcanvas/
   model.py       layer definitions, Rect, Label, Stimulus, Layout
   msk.py         .MSK parser and writer
   rules.py       .rul parser and technology model
-  drc.py         rectangle-based DRC
+  drc.py         rectangle-based DRC with fix hints
+  drc_waivers.py sidecar waiver fingerprints and atomic persistence
   extract.py     connectivity extraction
   simulate.py    transient MNA simulator, SPICE export
   analysis.py    DC operating point, AC, measurements, FFT, parasitics, ngspice cross-check
@@ -189,7 +192,8 @@ siliconcanvas/
   verilog.py     DSCH Verilog parser and cell compiler
   cli.py         headless command line and hidden worker command
   gui/
-    document.py, commands.py, canvas.py, main_window.py, inspector.py
+    actions.py, session.py, document.py, commands.py, canvas.py, render.py
+    analysis_views.py, main_window.py, inspector.py
     jobs_ui.py, settings.py, recovery.py, errors.py, theme.py, waveform.py
   data/          packaged default rules, icon, examples metadata
 examples/        self-authored sample layouts and first-inverter walkthrough
@@ -205,6 +209,7 @@ docs/            Diátaxis guide, CLI reference, format notes, and research ledg
 - DRC implements the width, spacing, enclosure, cross-layer and pad rules listed above; rule codes without a published geometric meaning in the legacy corpus are parsed but not checked.
 - The Verilog compiler relies on net labels instead of a channel router, and compiles `xor`/`xnor` to 2-input only.
 - The waveform viewer plots voltage signals. Cell hierarchy, LVS, and an automatic router are not implemented in this release.
+- DRC waivers live in `<layout>.drc-waivers.json`; they are never written into `.MSK` files. A waiver fingerprint includes the violation box and measured/required values, so moving or resizing the offending geometry makes the existing waiver stale until the violation is waived again.
 - The exact `OP` option-to-model family assignment is inferred from the legacy combo order and `l3*` parameter values.
 - The `OP` option layer only affects per-device MOS model selection during simulation; it does not alter extraction.
 - Native installers are built unsigned by the packaging workflow. Signing and notarization require platform accounts and certificates.

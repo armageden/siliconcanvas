@@ -72,6 +72,7 @@ class Violation:
     h: int
     measured: float | None = None
     required: float | None = None
+    hint: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -81,7 +82,18 @@ class Violation:
             "bbox": [self.x, self.y, self.w, self.h],
             "measured": self.measured,
             "required": self.required,
+            "hint": self.hint,
         }
+
+
+def _lambda_delta(measured: float, required: float) -> int:
+    return max(1, int(math.ceil(float(required) - float(measured) - 1e-9)))
+
+
+def _spacing_hint(label: str, measured: float, required: float) -> str:
+    delta = _lambda_delta(measured, required)
+    label_text = label[:1].lower() + label[1:] if label else "spacing"
+    return f"Increase {label_text} by {delta} lambda (minimum {required:g} lambda)"
 
 
 def _union_bounds(a: Rect, b: Rect) -> tuple[int, int, int, int]:
@@ -153,6 +165,7 @@ def _spacing_violations(rects: list[Rect], layer: str, rule: str, label: str, re
                         h,
                         gap,
                         required,
+                        _spacing_hint(label, gap, required),
                     )
                 )
     return out
@@ -172,9 +185,19 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
         for r in by_layer.get(layer, ()):
             measured = min(r.w, r.h)
             if measured < required - 1e-9:
+                delta = _lambda_delta(measured, required)
                 violations.append(
                     Violation(
-                        rule, f"{label} {measured} < {required:g} lambda", layer, r.x, r.y, r.w, r.h, measured, required
+                        rule,
+                        f"{label} {measured} < {required:g} lambda",
+                        layer,
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        measured,
+                        required,
+                        f"Increase {layer} width by {delta} lambda (minimum {required:g} lambda)",
                     )
                 )
 
@@ -223,6 +246,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                         required_box[3],
                         None,
                         margin,
+                        f"Enlarge NW enclosure of DP to at least {margin} lambda on every side",
                     )
                 )
 
@@ -282,9 +306,19 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
             extensions = [v for v in (left, right) if v >= -1e-9]
             if extensions and min(extensions) < r307 - 1e-9:
                 extra = min(extensions)
+                delta = _lambda_delta(extra, r307)
                 violations.append(
                     Violation(
-                        "r307", f"Extra gate poly {extra} < {r307:g} lambda", "PO", po.x, po.y, po.w, po.h, extra, r307
+                        "r307",
+                        f"Extra gate poly {extra} < {r307:g} lambda",
+                        "PO",
+                        po.x,
+                        po.y,
+                        po.w,
+                        po.h,
+                        extra,
+                        r307,
+                        f"Extend gate poly by {delta} lambda beyond diffusion (minimum {r307:g} lambda)",
                     )
                 )
 
@@ -305,6 +339,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                 # gates, or poly height for vertical gates.
                 length = min(ix1 - ix0, iy1 - iy0)
                 if length < r303 - 1e-9:
+                    delta = _lambda_delta(length, r303)
                     violations.append(
                         Violation(
                             "r303",
@@ -316,6 +351,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                             iy1 - iy0,
                             length,
                             r303,
+                            f"Increase high-voltage gate length by {delta} lambda (minimum {r303:g} lambda)",
                         )
                     )
 
@@ -379,6 +415,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                                         via.h,
                                         None,
                                         rp03,
+                                        f"Move via at least {rp03} lambda inside pad border",
                                     )
                                 )
         if rp04 > 0:
@@ -399,6 +436,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                                         m.h,
                                         None,
                                         rp04,
+                                        f"Move metal at least {rp04} lambda inside pad border",
                                     )
                                 )
         if rp05 > 0:
@@ -429,6 +467,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                         co.h + 2 * r403,
                         None,
                         r403,
+                        f"Enlarge ME enclosure of contact to at least {r403} lambda on every side",
                     )
                 )
         poly_ok = (
@@ -437,6 +476,10 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
         diff_ok = bool(active_rects) and _covers(active_rects, co.x - r405, co.y - r405, co.x2 + r405, co.y2 + r405)
         if not (poly_ok or diff_ok):
             margin = r404 if poly_rects else r405
+            if margin > 0:
+                landing_hint = f"Extend poly or diffusion to enclose contact by at least {margin} lambda"
+            else:
+                landing_hint = "Move contact onto poly or diffusion"
             violations.append(
                 Violation(
                     "r404",
@@ -448,6 +491,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                     co.h + 2 * margin,
                     None,
                     margin,
+                    landing_hint,
                 )
             )
 
@@ -471,6 +515,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                             via.h + 2 * margin,
                             None,
                             margin,
+                            f"Enlarge {metal} enclosure of {via_layer} to at least {margin} lambda on every side",
                         )
                     )
 
@@ -494,7 +539,20 @@ def _cross_spacing(
             gap = _gap(a, b)
             if 0.0 < gap < required - 1e-9:
                 x, y, w, h = _union_bounds(a, b)
-                out.append(Violation(rule, f"{label} {gap:g} < {required:g} lambda", layer, x, y, w, h, gap, required))
+                out.append(
+                    Violation(
+                        rule,
+                        f"{label} {gap:g} < {required:g} lambda",
+                        layer,
+                        x,
+                        y,
+                        w,
+                        h,
+                        gap,
+                        required,
+                        _spacing_hint(label, gap, required),
+                    )
+                )
     return out
 
 
@@ -540,7 +598,20 @@ def _width_dependent_spacing(rects: list[Rect], layer: str, rule: str, label: st
             required = tech.rule_value_for_width(rule, max(wa, min(b.w, b.h)))
             if gap < required - 1e-9:
                 x, y, w, h = _union_bounds(a, b)
-                out.append(Violation(rule, f"{label} {gap:g} < {required:g} lambda", layer, x, y, w, h, gap, required))
+                out.append(
+                    Violation(
+                        rule,
+                        f"{label} {gap:g} < {required:g} lambda",
+                        layer,
+                        x,
+                        y,
+                        w,
+                        h,
+                        gap,
+                        required,
+                        _spacing_hint(label, gap, required),
+                    )
+                )
     return out
 
 

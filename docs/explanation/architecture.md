@@ -8,6 +8,7 @@ The layout, parser, DRC, extraction, simulation, analysis, CIF, GDSII, cross-sec
 - `msk.py` and `rules.py` parse and write the legacy formats.
 - `drc.py` is rectangle-based; `extract.py` uses coordinate-compressed rectilinear cells.
 - `simulate.py` is a compact transient MNA solver; `analysis.py` wraps DC, AC, measurements, FFT, parasitics, and ngspice cross-checks.
+- `drc.py` attaches fix hints to violations; `drc_waivers.py` handles sidecar fingerprints and atomic waiver storage.
 - `serialization.py` converts result types to and from JSON-compatible payloads for background jobs.
 - `jobs.py` implements the worker side of the job protocol.
 
@@ -16,9 +17,12 @@ The layout, parser, DRC, extraction, simulation, analysis, CIF, GDSII, cross-sec
 `siliconcanvas/gui/` is the PySide6 layer. `gui/__init__.py` re-exports the public names so existing imports keep working.
 
 - `document.py` owns the layout, technology, path, revision, and `QUndoStack`. `commands.py` holds minimal commands for add, delete, move, resize, and layer changes.
-- `canvas.py` renders the layout and handles selection, drawing, moving, resize handles, marquee selection, rulers, and clipboard operations.
+- `canvas.py` handles selection, drawing, moving, resize handles, marquee selection, rulers, and clipboard operations; its shared content painting and the cross-section painter live in `render.py`, which also writes PNG, SVG, and PDF files. The CLI `render` command imports this Qt renderer lazily and uses an offscreen application when no display is available.
+- `session.py` holds one `DocumentSession`: the `LayoutDocument` plus derived results (`violations`, netlist, simulation, AC data, stale flag), waiver store, and open analysis windows. `main_window.py` keeps compatibility properties for existing callers while `LayoutDocument` remains the single source of truth for layout, technology, and path.
 - `main_window.py` wires menus, actions, shortcut discovery, file lifecycle, recent files, and job submission.
-- `inspector.py` holds the DRC table model/proxy/browser, netlist model/view, and properties panel.
+- `actions.py` is the action registry: stable namespaced IDs, static labels, categories, and default shortcuts. Menus, shortcut help, and future palette or rebinding features read from it, while undo/redo action text follows the active `QUndoStack`.
+- `drc_waivers.py` stores waivers; `inspector.py` holds the DRC table model/proxy/browser with hint and status columns, netlist model/view, and properties panel.
+- `analysis_views.py` renders DC, AC, FFT, measurement, and parasitic results as tables and plots with CSV and PNG/SVG/PDF export.
 - `jobs_ui.py` starts and cancels the child worker process and parses progress and result lines.
 - `settings.py`, `recovery.py`, `paths.py`, and `errors.py` handle QSettings persistence, autosave snapshots, app-data paths, logging, and user-facing error dialogs.
 - `theme.py` provides light and dark tokens plus system-theme resolution; canvas and plot colors read from the active theme.
@@ -29,7 +33,11 @@ Long operations do not run on the GUI thread. The main window snapshots the curr
 
 ## Undo and invalidation
 
-Edits go through `LayoutDocument.apply()` and QUndo commands. Selection stores rectangle references by identity so undo and redo do not depend on list indices. Any document change emits `results_invalidated`, which clears DRC overlays, marks the netlist stale, clears waveform state, and refreshes the cross-section.
+Edits go through `LayoutDocument.apply()` and QUndo commands. Selection stores rectangle references by identity so undo and redo do not depend on list indices, and `LayoutCanvas.reconcile_selection()` prunes references after undo, redo, or a History dock jump. Any document change emits `results_invalidated`, which clears DRC overlays, marks the netlist stale, clears waveform state, and refreshes the cross-section.
+
+## Results and waivers
+
+Analysis results arrive through the worker as JSON payloads and open in `gui/analysis_views.py` windows with a stale suffix when the document revision changed. DRC results carry fix hints; user waivers emit a panel signal, update the session `WaiverStore`, and are written atomically to `<layout>.drc-waivers.json` when the layout has a path. Reloading or re-running DRC reapplies stored fingerprints to matching violations.
 
 ## Data and recovery
 

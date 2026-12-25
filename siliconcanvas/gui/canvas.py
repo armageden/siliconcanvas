@@ -8,9 +8,16 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from ..model import PALETTE_ORDER, Layout, Rect, layer_info
+from ..model import PALETTE_ORDER, Layout, Rect
 from ..rules import Technology
 from .commands import AddRectCommand, DeleteRectsCommand, MoveRectsCommand, ResizeRectCommand
+from .render import (
+    RenderOptions,
+    ViewTransform,
+    paint_grid,
+    paint_layout,
+    paint_selection_handles,
+)
 from .theme import current_theme
 
 if TYPE_CHECKING:
@@ -186,6 +193,16 @@ class LayoutCanvas(QWidget):
         valid_ids = {id(rect) for rect in self.layout.rects}
         return [rect for rect in self.selected if id(rect) in valid_ids]
 
+    def reconcile_selection(self) -> bool:
+        valid_ids = {id(rect) for rect in self.layout.rects}
+        kept = [rect for rect in self.selected if id(rect) in valid_ids]
+        if len(kept) == len(self.selected):
+            return False
+        self.selected = kept
+        self._selection_changed()
+        self.update()
+        return True
+
     def set_selected(self, rects: list[Rect]) -> None:
         valid_ids = {id(rect) for rect in self.layout.rects}
         self.selected = [rect for rect in rects if id(rect) in valid_ids]
@@ -228,7 +245,8 @@ class LayoutCanvas(QWidget):
             self.notify_status(f"Layer {', '.join(locked)} is locked; unlock it before duplicating.")
             return 0
         new_rects = [Rect(r.x + 2, r.y + 2, r.w, r.h, r.layer, r.option) for r in rects]
-        self._add_rects_as_macro(new_rects, "Duplicate")
+        count = len(new_rects)
+        self._add_rects_as_macro(new_rects, f"Duplicate {count} rectangle{'s' if count != 1 else ''}")
         self.set_selected(new_rects)
         return len(new_rects)
 
@@ -238,7 +256,8 @@ class LayoutCanvas(QWidget):
         self._paste_count += 1
         offset = 2 * self._paste_count
         new_rects = [Rect(x + offset, y + offset, w, h, layer, option) for x, y, w, h, layer, option in self.clipboard]
-        self._add_rects_as_macro(new_rects, "Paste")
+        count = len(new_rects)
+        self._add_rects_as_macro(new_rects, f"Paste {count} rectangle{'s' if count != 1 else ''}")
         self.set_selected(new_rects)
         return len(new_rects)
 
@@ -328,82 +347,54 @@ class LayoutCanvas(QWidget):
         self._apply(MoveRectsCommand(self.layout, moves))
         self.update()
 
+    def _view_transform(self) -> ViewTransform:
+        return ViewTransform(
+            origin_x=self.origin_x,
+            origin_y=self.origin_y,
+            scale=self.zoom,
+            width=max(1, self.width()),
+            height=max(1, self.height()),
+        )
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         theme = current_theme()
         painter.fillRect(self.rect(), QColor(theme.canvas_bg))
         self._draw_grid(painter, theme)
 
-        w, h = self.width(), self.height()
-        wx0, wy0 = self.screen_to_world(0, 0)
-        wx1, wy1 = self.screen_to_world(w, h)
-        clip = (wx0 - 2, wy0 - 2, wx1 + 2, wy1 + 2)
-
         if not self.layout.rects:
             self._draw_empty_state(painter, theme)
             painter.end()
             return
 
-        ordered = sorted(range(len(self.layout.rects)), key=lambda i: (layer_info(self.layout.rects[i].layer).z, i))
-        for idx in ordered:
-            r = self.layout.rects[idx]
-            if r.layer not in self.visible_layers:
-                continue
-            if r.x > clip[2] or r.x2 < clip[0] or r.y > clip[3] or r.y2 < clip[1]:
-                continue
-            info = layer_info(r.layer)
-            color = QColor(info.color)
-            color.setAlpha(135 if r.layer == "OP" else theme.layer_fill_alpha)
-            sx0, sy0 = self.world_to_screen(r.x, r.y)
-            sx1, sy1 = self.world_to_screen(r.x2, r.y2)
-            rect = QRectF(sx0, sy0, max(1.0, sx1 - sx0), max(1.0, sy1 - sy0))
-            painter.fillRect(rect, color)
-            edge = color.darker(150)
-            pen = QPen(edge, 1.0)
-            if r.layer == "OP":
-                pen.setStyle(Qt.PenStyle.DashLine)
-            selected = self.is_selected(r)
-            if r is self.hover_rect and not selected:
-                pen = QPen(QColor(theme.accent), 1.6)
-            if selected:
-                pen = QPen(QColor(theme.selection), 2.6)
-            painter.setPen(pen)
-            painter.drawRect(rect)
-            if selected and len(self.selected) == 1:
-                self._draw_selection_handles(painter, rect, theme)
-
-        for label_index, label in enumerate(self.layout.labels):
-            sx, sy = self.world_to_screen(label.x, label.y)
-            if not (-50 < sx < w + 50 and -50 < sy < h + 50):
-                continue
-            highlighted = label_index in self.highlight_label_indices
-            if highlighted:
-                metrics = painter.fontMetrics()
-                box_width = metrics.horizontalAdvance(label.text) + 8
-                box_height = metrics.height() + 2
-                painter.fillRect(
-                    QRectF(sx + 1, sy - box_height + 2, box_width, box_height),
-                    QColor(theme.accent_soft),
-                )
-                painter.setPen(QColor(theme.accent))
-            else:
-                painter.setPen(QColor(theme.label))
-            painter.drawText(QPointF(sx + 3, sy - 3), label.text)
-        for comp in self.layout.components:
-            sx, sy = self.world_to_screen(comp.x, comp.y)
-            painter.setPen(QPen(QColor("#7c3aed"), 1.6))
-            painter.setBrush(QColor("#ffffff"))
-            painter.drawEllipse(QPointF(sx, sy), 4.0, 4.0)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawText(QPointF(sx + 6, sy + 4), f"{comp.kind} {comp.spec}")
-
-        if self.show_overlays:
-            for x, y, rw, rh, _ in self.overlays:
-                sx0, sy0 = self.world_to_screen(x, y)
-                sx1, sy1 = self.world_to_screen(x + rw, y + rh)
-                pen = QPen(QColor("#dc2626"), 2.0, Qt.PenStyle.DashLine)
-                painter.setPen(pen)
-                painter.drawRect(QRectF(sx0, sy0, max(1.0, sx1 - sx0), max(1.0, sy1 - sy0)))
+        transform = self._view_transform()
+        options = RenderOptions(
+            width=transform.width,
+            height=transform.height,
+            visible_layers=self.visible_layers,
+            overlays=self.overlays if self.show_overlays else [],
+            show_labels=True,
+            show_components=True,
+            show_grid=False,
+            padding=0.0,
+        )
+        paint_layout(
+            painter,
+            self.layout,
+            self.tech,
+            transform,
+            theme,
+            options,
+            selected=self.selected,
+            hover_rect=self.hover_rect,
+            highlight_label_indices=self.highlight_label_indices,
+        )
+        selected = self.selected_rects()
+        if len(selected) == 1:
+            rect = selected[0]
+            sx0, sy0 = self.world_to_screen(rect.x, rect.y)
+            sx1, sy1 = self.world_to_screen(rect.x2, rect.y2)
+            paint_selection_handles(painter, QRectF(sx0, sy0, max(1.0, sx1 - sx0), max(1.0, sy1 - sy0)), theme)
 
         if self.highlight_net:
             pen = QPen(QColor("#0891b2"), 2.4, Qt.PenStyle.DashLine)
@@ -481,51 +472,12 @@ class LayoutCanvas(QWidget):
         )
 
     def _draw_selection_handles(self, painter: QPainter, rect: QRectF, theme) -> None:
-        painter.setPen(QPen(QColor(theme.accent), 1.5))
-        painter.setBrush(QColor(theme.surface))
-        for point in (
-            rect.topLeft(),
-            rect.topRight(),
-            rect.bottomLeft(),
-            rect.bottomRight(),
-            QPointF(rect.center().x(), rect.top()),
-            QPointF(rect.center().x(), rect.bottom()),
-            QPointF(rect.left(), rect.center().y()),
-            QPointF(rect.right(), rect.center().y()),
-        ):
-            painter.drawRect(QRectF(point.x() - 3.0, point.y() - 3.0, 6.0, 6.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
+        paint_selection_handles(painter, rect, theme)
 
     def _draw_grid(self, painter: QPainter, theme) -> None:
-        if not self.show_grid or self.zoom < 2.2:
+        if not self.show_grid:
             return
-        w, h = self.width(), self.height()
-        wx0, wy0 = self.screen_to_world(0, 0)
-        wx1, wy1 = self.screen_to_world(w, h)
-        step = 1 if self.zoom >= 7 else (5 if self.zoom >= 3 else 10)
-        minor = QColor(theme.grid_minor)
-        major = QColor(theme.grid_major)
-        start_x = int(wx0 // step) * step
-        x = start_x
-        while x <= wx1:
-            sx, _ = self.world_to_screen(x, 0)
-            painter.setPen(major if x % (step * 10) == 0 else minor)
-            painter.drawLine(QPointF(sx, 0), QPointF(sx, h))
-            x += step
-        start_y = int(wy0 // step) * step
-        y = start_y
-        while y <= wy1:
-            _, sy = self.world_to_screen(0, y)
-            painter.setPen(major if y % (step * 10) == 0 else minor)
-            painter.drawLine(QPointF(0, sy), QPointF(w, sy))
-            y += step
-        ox, oy = self.world_to_screen(0, 0)
-        if 0 <= ox <= w:
-            painter.setPen(QPen(QColor(theme.axis), 1.2))
-            painter.drawLine(QPointF(ox, 0), QPointF(ox, h))
-        if 0 <= oy <= h:
-            painter.setPen(QPen(QColor(theme.axis), 1.2))
-            painter.drawLine(QPointF(0, oy), QPointF(w, oy))
+        paint_grid(painter, self._view_transform(), theme)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         pos = event.position()

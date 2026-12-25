@@ -110,7 +110,7 @@ class SetRectsLayerCommand(QUndoCommand):
         parent: QUndoCommand | None = None,
     ) -> None:
         count = len(rects)
-        super().__init__(f"Change layer on {count} rectangle{'s' if count != 1 else ''}", parent)
+        super().__init__(f"Change layer to {new_layer.upper()} on {count} rectangle{'s' if count != 1 else ''}", parent)
         self.layout = layout
         self.rects = rects
         self.old_layers = old_layers

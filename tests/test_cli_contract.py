@@ -149,3 +149,48 @@ def test_file_commands_and_json(tmp_path):
         str(tmp_path / "missing.rul"),
     )
     assert result.returncode == 2
+
+
+def test_render_cli_formats_overlays_and_errors(tmp_path):
+    for extension in ("png", "svg", "pdf"):
+        target = tmp_path / f"layout.{extension}"
+        result = run_cli(
+            "render",
+            "--json",
+            "--width",
+            "320",
+            "-o",
+            str(target),
+            str(FIXTURES / "inverter.MSK"),
+        )
+        assert result.returncode == 0, result.stderr
+        payload = parse_envelope(result)
+        assert payload["command"] == "render"
+        assert payload["data"]["format"] == extension
+        assert payload["data"]["width"] == 320
+        assert payload["data"]["height"] > 0
+        assert target.is_file() and target.stat().st_size > 0
+
+    drc_svg = tmp_path / "violations.svg"
+    result = run_cli(
+        "render",
+        "--json",
+        "--drc",
+        "--no-labels",
+        "--theme",
+        "dark",
+        "-o",
+        str(drc_svg),
+        str(FIXTURES / "violations.MSK"),
+    )
+    assert result.returncode == 0, result.stderr
+    payload = parse_envelope(result)
+    assert payload["data"]["overlays"] == 3
+    text = drc_svg.read_text(encoding="utf-8")
+    assert "<svg" in text
+    assert "#dc2626" in text
+
+    bad = tmp_path / "layout.bmp"
+    result = run_cli("render", "-o", str(bad), str(FIXTURES / "inverter.MSK"))
+    assert result.returncode == 2
+    assert "unsupported image format" in result.stderr

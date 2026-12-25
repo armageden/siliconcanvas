@@ -154,6 +154,87 @@ class SimulationOptionsDialog(QDialog):
         self.accept()
 
 
+class ImageExportDialog(QDialog):
+    """Options for exporting a layout image."""
+
+    def __init__(
+        self,
+        has_selection: bool = False,
+        has_overlays: bool = False,
+        default_width: int = 1600,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Export Image")
+        self.format = "png"
+        self.region = "all"
+        self.background = "light"
+        self.width = int(default_width)
+        self.show_grid = False
+        self.show_labels = True
+        self.show_components = True
+        self.show_overlays = bool(has_overlays)
+
+        form = QFormLayout(self)
+        self.format_combo = QComboBox(self)
+        self.format_combo.addItem("PNG (*.png)", "png")
+        self.format_combo.addItem("SVG (*.svg)", "svg")
+        self.format_combo.addItem("PDF (*.pdf)", "pdf")
+        form.addRow("Format:", self.format_combo)
+
+        self.region_combo = QComboBox(self)
+        self.region_combo.addItem("Entire layout", "all")
+        self.region_combo.addItem("Selection bounds", "selection")
+        self.region_combo.addItem("Current view", "view")
+        if not has_selection:
+            index = self.region_combo.findData("selection")
+            model_item = self.region_combo.model().item(index)
+            if model_item is not None:
+                model_item.setEnabled(False)
+        form.addRow("Region:", self.region_combo)
+
+        self.background_combo = QComboBox(self)
+        self.background_combo.addItem("Light", "light")
+        self.background_combo.addItem("Dark", "dark")
+        self.background_combo.addItem("Transparent", "transparent")
+        form.addRow("Background:", self.background_combo)
+
+        self.width_spin = QSpinBox(self)
+        self.width_spin.setRange(64, 8000)
+        self.width_spin.setValue(max(64, min(8000, int(default_width))))
+        self.width_spin.setSuffix(" px")
+        form.addRow("Width:", self.width_spin)
+
+        self.grid_check = QCheckBox("Include grid")
+        form.addRow(self.grid_check)
+        self.labels_check = QCheckBox("Include labels")
+        self.labels_check.setChecked(True)
+        form.addRow(self.labels_check)
+        self.components_check = QCheckBox("Include passive markers")
+        self.components_check.setChecked(True)
+        form.addRow(self.components_check)
+        self.overlays_check = QCheckBox("Include DRC markers")
+        self.overlays_check.setChecked(bool(has_overlays))
+        self.overlays_check.setEnabled(bool(has_overlays))
+        form.addRow(self.overlays_check)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _accept(self) -> None:
+        self.format = str(self.format_combo.currentData())
+        self.region = str(self.region_combo.currentData())
+        self.background = str(self.background_combo.currentData())
+        self.width = int(self.width_spin.value())
+        self.show_grid = bool(self.grid_check.isChecked())
+        self.show_labels = bool(self.labels_check.isChecked())
+        self.show_components = bool(self.components_check.isChecked())
+        self.show_overlays = bool(self.overlays_check.isChecked()) and self.overlays_check.isEnabled()
+        self.accept()
+
+
 class ShortcutsDialog(QDialog):
     """Read-only table of keyboard shortcuts gathered from window actions."""
 

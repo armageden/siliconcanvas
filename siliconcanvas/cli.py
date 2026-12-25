@@ -367,6 +367,44 @@ def cmd_gds(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_render(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    layout, tech = _load_input(path, args.rules)
+    out = Path(args.out)
+    suffix = out.suffix.lower()
+    if suffix not in (".png", ".svg", ".pdf"):
+        raise CliError(f"unsupported image format: {out.suffix or '(none)'}")
+    from .gui.render import RenderOptions, save_layout_image
+
+    overlays = []
+    if args.drc:
+        overlays = [(v.x, v.y, v.w, v.h, v.rule) for v in check_drc(layout, tech)]
+    options = RenderOptions(
+        width=args.width,
+        theme=args.theme,
+        transparent=args.transparent,
+        show_labels=not args.no_labels,
+        overlays=overlays,
+    )
+    try:
+        width, height = save_layout_image(out, layout, tech, options)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise CliError(str(exc)) from exc
+    data = {
+        "input": str(path),
+        "output": str(out),
+        "format": suffix.lstrip("."),
+        "width": width,
+        "height": height,
+        "overlays": len(overlays),
+    }
+    if args.json:
+        _print_json("render", data)
+    else:
+        print(f"Wrote {out} ({width}x{height}, {len(overlays)} overlay(s))")
+    return EXIT_OK
+
+
 def cmd_convert(args: argparse.Namespace) -> int:
     src = Path(args.input)
     dst = Path(args.output)
@@ -533,6 +571,19 @@ def build_parser() -> argparse.ArgumentParser:
     _add_logging(p)
     p.set_defaults(func=cmd_spice)
 
+    p = sub.add_parser("render", help="export a layout image (PNG, SVG, or PDF)")
+    p.add_argument("file")
+    _add_output(p, "output image path (.png, .svg, or .pdf)", required=True)
+    _add_rules(p)
+    p.add_argument("--drc", action="store_true", help="include DRC violation markers")
+    p.add_argument("--theme", choices=("light", "dark"), default="light", help="render palette")
+    p.add_argument("--transparent", action="store_true", help="transparent background for PNG/SVG output")
+    p.add_argument("--width", type=int, default=1600, help="output width in pixels")
+    p.add_argument("--no-labels", action="store_true", help="omit net labels")
+    _add_json(p)
+    _add_logging(p)
+    p.set_defaults(func=cmd_render)
+
     p = sub.add_parser("op", help="DC operating point")
     p.add_argument("file")
     _add_rules(p)
@@ -610,6 +661,7 @@ COMMANDS = {
     "convert",
     "gds",
     "spice",
+    "render",
     "op",
     "ac",
     "measure",

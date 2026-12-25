@@ -113,6 +113,30 @@ Width-dependent rules are written as ``spacing,limit`` pairs: the first pair who
 
 `.rul` files define four NMOS and four PMOS parameter families, selected by the `OP` option layer on a device. The legacy MOS option combo lists `High speed MOS`, `Low leakage MOS`, `High voltage MOS`, `Regular` (option values 0-3), corresponding to `l3k2p`/`l3v2to` (family 2), `l3kp`/`l3vto` (family 1), `l3k3p`/`l3v3to` (family 3), and `l3k4p`/`l3v4to` (family 4). The reference binary exports those families as SPICE `.MODEL N1`-`N4` / `P1`-`P4` and exports Level 3 parameters `VTO`, `KP`, `GAMMA`, `PHI`, `THETA`, `KAPPA`, `LD`, `VMAX`. SiliconCanvas applies the model selection and `THETA`; the other Level 3 parameters are preserved in the SPICE export.
 
+## DRC waiver sidecars
+
+DRC waivers are stored beside the layout, never inside `.MSK` files. The sidecar name is `<layout path>.drc-waivers.json`, for example `Inverter.MSK.drc-waivers.json`:
+
+```json
+{
+  "schema": 1,
+  "waivers": [
+    {
+      "fingerprint": "sha256 hex string",
+      "rule": "r301",
+      "layer": "PO",
+      "bbox": [10, 20, 1, 10],
+      "measured": 1.0,
+      "required": 2.0,
+      "reason": "accepted spacing exception",
+      "created": "2026-12-25T12:00:00+00:00"
+    }
+  ]
+}
+```
+
+The fingerprint is the SHA-256 of canonical JSON containing `rule`, `layer`, `bbox`, and `measured`/`required` rounded to six decimals. Matching violations are shown as `waived`; moving or resizing the geometry changes the fingerprint and leaves the old waiver stale, so the new violation starts as `open`. Unmatched waivers are retained in the file. Writes are atomic; missing or malformed files load as an empty store. Unsaved layouts keep waivers in the session until saved, and removing the last waiver removes the sidecar.
+
 ## CIF export
 
 SiliconCanvas exports polygons in lambda-derived units. It chooses a `DS digits unit` precision so one lambda is an integer number of database units. Geometry is grouped by CIF layer using the technology's `cif` mapping, and labels use the `text` layer when present.

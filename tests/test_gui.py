@@ -98,14 +98,16 @@ class GuiSmokeTests(unittest.TestCase):
         win.canvas._ruler = ((0, 0), (10, 10))
         win.canvas.update()
         win._set_tool("select")
-        # Analysis report dialogs.
+        # Analysis report windows.
         win.show_operating_point(wait=True)
         self.app.processEvents()
         self.assertIn("DC", win._report_dialog.windowTitle())
-        self.assertIn("Node voltages", win._report_dialog.text_view.toPlainText())
+        self.assertGreater(win._report_dialog.voltages_table.rowCount(), 0)
+        self.assertIn("Converged", win._report_dialog.summary_label.text())
         win.show_parasitics(wait=True)
         self.app.processEvents()
         self.assertIn("parasitics", win._report_dialog.windowTitle().lower())
+        self.assertGreaterEqual(win._report_dialog.table.rowCount(), 0)
         win.close()
 
     def test_compile_and_undo(self):
