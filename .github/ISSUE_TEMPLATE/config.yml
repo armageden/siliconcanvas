@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: https://github.com/armageden/siliconcanvas/security/advisories/new
+    about: Report vulnerabilities privately.
+  - name: Documentation
+    url: https://github.com/armageden/siliconcanvas/tree/main/docs
+    about: Read the format notes and design research.

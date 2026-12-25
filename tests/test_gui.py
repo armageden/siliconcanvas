@@ -5,7 +5,9 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtWidgets import QApplication
+
     from siliconcanvas.gui import MainWindow, WaveformDialog
+
     HAVE_QT = True
 except Exception:
     HAVE_QT = False
@@ -28,11 +30,11 @@ class GuiSmokeTests(unittest.TestCase):
         win.show()
         win.open_path(CORPUS / "Inverter.MSK")
         self.assertEqual(len(win.layout.rects), 76)
-        win.run_drc()
-        self.assertEqual(win.drc_list.count(), len(win.violations))
-        win.run_extract()
+        win.run_drc(wait=True)
+        self.assertEqual(win.drc_panel.model.rowCount(), len(win.violations))
+        win.run_extract(wait=True)
         self.assertIn("nmos", win.netlist_view.toPlainText())
-        result = win.run_simulate(interactive=False, show_dialog=False)
+        result = win.run_simulate(interactive=False, show_dialog=False, wait=True)
         self.assertIsNotNone(result)
         self.assertTrue(result.converged)
         dlg = WaveformDialog(result)
@@ -43,8 +45,10 @@ class GuiSmokeTests(unittest.TestCase):
 
     def test_modern_layers_panel(self):
         from PySide6.QtCore import Qt
+
         from siliconcanvas.gui import apply_theme
         from siliconcanvas.model import PALETTE_ORDER
+
         apply_theme(self.app)
         win = MainWindow()
         win.show()
@@ -68,8 +72,8 @@ class GuiSmokeTests(unittest.TestCase):
         win.close()
 
     def test_modern_analysis_and_cross_section(self):
-        from PySide6.QtCore import Qt
         from siliconcanvas.gui import apply_theme
+
         apply_theme(self.app)
         win = MainWindow()
         win.resize(1440, 900)
@@ -87,7 +91,6 @@ class GuiSmokeTests(unittest.TestCase):
         win.toggle_cross_section()
         self.app.processEvents()
         self.assertTrue(win.cross_section_dock.isVisible())
-        section = win.cross_section_widget_section() if hasattr(win, "cross_section_widget_section") else None
         # Ruler tool.
         win._set_tool("ruler")
         self.assertEqual(win.canvas.tool, "ruler")
@@ -96,11 +99,11 @@ class GuiSmokeTests(unittest.TestCase):
         win.canvas.update()
         win._set_tool("select")
         # Analysis report dialogs.
-        win.show_operating_point()
+        win.show_operating_point(wait=True)
         self.app.processEvents()
         self.assertIn("DC", win._report_dialog.windowTitle())
         self.assertIn("Node voltages", win._report_dialog.text_view.toPlainText())
-        win.show_parasitics()
+        win.show_parasitics(wait=True)
         self.app.processEvents()
         self.assertIn("parasitics", win._report_dialog.windowTitle().lower())
         win.close()
@@ -111,7 +114,7 @@ class GuiSmokeTests(unittest.TestCase):
         layout = win.compile_verilog_file(CORPUS / "Inverter.txt") if (CORPUS / "Inverter.txt").is_file() else None
         if layout is not None:
             self.assertEqual(len(layout.rects), 20)
-            self.assertEqual(win.run_drc(), [])
+            self.assertEqual(win.run_drc(wait=True), [])
         win.close()
 
 

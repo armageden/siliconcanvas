@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy import ndimage
 
-from .model import METAL_LAYERS, Rect, Layout, VIA_TO_METALS
+from .model import VIA_TO_METALS, Layout, Rect
 
 _FOUR = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
 
@@ -345,14 +345,14 @@ def extract_netlist(layout: Layout, lambda_um: float = 0.1) -> Netlist:
             continue
         if label.stimulus is not None and label.stimulus.kind == "-":
             continue
-        key = label.text.strip().casefold()
-        if not key:
+        label_key = label.text.strip().casefold()
+        if not label_key:
             continue
         root = raw_label_ids[idx]
-        if key in by_name:
-            dsu.union(root, by_name[key])
+        if label_key in by_name:
+            dsu.union(root, by_name[label_key])
         else:
-            by_name[key] = root
+            by_name[label_key] = root
 
     # Recompute roots after every union.
     for idx in list(raw_label_ids):
@@ -492,9 +492,7 @@ def extract_netlist(layout: Layout, lambda_um: float = 0.1) -> Netlist:
         cid = first_component_at(comp.x, comp.y, _LABEL_QUERY_ORDER)
         net = name_of(cid) if cid is not None else "UNCONNECTED"
         kind = {"RST": "R", "CAPA": "C", "SELF": "L"}.get(comp.kind.upper(), comp.kind)
-        passives.append(
-            Passive(f"{kind}{idx}", kind, _parse_value(comp.spec), comp.spec, net, comp.x, comp.y)
-        )
+        passives.append(Passive(f"{kind}{idx}", kind, _parse_value(comp.spec), comp.spec, net, comp.x, comp.y))
 
     # Build transistors with deterministic names and deduplicate identical crossings.
     transistors: list[Transistor] = []
@@ -506,10 +504,10 @@ def extract_netlist(layout: Layout, lambda_um: float = 0.1) -> Netlist:
         source = name_of(item["source"])
         drain = name_of(item["drain"])
         bulk = name_of(item["bulk"]) if item["bulk"] > 0 else ("VSUB" if item["kind"] == "nmos" else "FLOATING_NWELL")
-        key = (item["kind"], gate, source, drain, bulk, x, y, w, h)
-        if key in seen:
+        transistor_key = (item["kind"], gate, source, drain, bulk, x, y, w, h)
+        if transistor_key in seen:
             continue
-        seen.add(key)
+        seen.add(transistor_key)
         t_idx += 1
         transistors.append(
             Transistor(
@@ -535,9 +533,14 @@ def extract_netlist(layout: Layout, lambda_um: float = 0.1) -> Netlist:
     for idx, root in raw_label_ids.items():
         label_bindings[idx] = name_of(root)
 
-    nets = sorted(set(net_name_by_root.values()) | {t.gate for t in transistors} |
-                  {t.source for t in transistors} | {t.drain for t in transistors} |
-                  {t.bulk for t in transistors} | {p.net for p in passives})
+    nets = sorted(
+        set(net_name_by_root.values())
+        | {t.gate for t in transistors}
+        | {t.source for t in transistors}
+        | {t.drain for t in transistors}
+        | {t.bulk for t in transistors}
+        | {p.net for p in passives}
+    )
     net_aliases: dict[str, list[str]] = {}
     for root, name in net_name_by_root.items():
         aliases = []
@@ -554,13 +557,11 @@ def extract_netlist(layout: Layout, lambda_um: float = 0.1) -> Netlist:
         if bulk_net in ("UNCONNECTED", "FLOATING_NWELL"):
             floating.append(bulk_net)
             continue
-        root = next((r for r, n in net_name_by_root.items() if n == bulk_net), None)
-        if root is None or root not in roots_with_electrical_label:
+        well_root = next((r for r, n in net_name_by_root.items() if n == bulk_net), None)
+        if well_root is None or well_root not in roots_with_electrical_label:
             floating.append(bulk_net)
     for name in floating:
-        warnings.append(
-            f"Floating n-well ({name}): add an N+ well tap to VDD before simulation."
-        )
+        warnings.append(f"Floating n-well ({name}): add an N+ well tap to VDD before simulation.")
 
     return Netlist(
         layout_name=layout.name,

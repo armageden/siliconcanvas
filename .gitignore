@@ -9,3 +9,9 @@ dist/
 /reports/
 
 .freebuff/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+site/
+.coverage
+htmlcov/

@@ -1,45 +1,53 @@
 # SiliconCanvas
 
-SiliconCanvas is a modern, clean-room, open-source CMOS layout editor and circuit simulator for legacy `.MSK` layouts and `.rul` technology files. It was built from the behavior and file formats of the 2001 freeware reference release, not from its source code.
+SiliconCanvas is a clean-room, open-source CMOS layout editor and circuit simulator for legacy `.MSK` layouts and `.rul` technology files. It is built from the observable behavior and file formats of the 2001 freeware reference release, not from its source code.
+
+![SiliconCanvas editor](docs/assets/editor.png)
 
 The original legacy executable is not part of this package. The local `mw2/` folder is an untracked reference corpus used for compatibility tests and is not covered by this project's MIT license.
 
 ## Quick start
 
-Requirements: Python 3.10+ with `PySide6`, `numpy`, and `scipy` (see `pyproject.toml`).
+Requirements: Python 3.11+ with `PySide6`, `numpy`, `scipy`, and `pyqtgraph` (see `pyproject.toml`).
 
-Linux:
+From a source checkout:
 
 ```bash
-./bin/siliconcanvas gui mw2/Inverter.MSK
-./bin/siliconcanvas mw2/Inverter.MSK
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+./bin/siliconcanvas gui examples/Inverter.MSK
 ```
 
-Windows:
+Or install the package and use the console command:
+
+```bash
+python -m pip install .
+siliconcanvas gui examples/Inverter.MSK
+```
+
+On Windows:
 
 ```powershell
-bin\siliconcanvas.cmd gui mw2\Inverter.MSK
-# or, directly with Python
-py -m siliconcanvas gui mw2\Inverter.MSK
+bin\siliconcanvas.cmd gui examples\Inverter.MSK
+# or directly with Python
+py -m siliconcanvas gui examples\Inverter.MSK
 ```
 
-Install as a package and use the cross-platform console command:
+When a release is available on PyPI, `uv tool install siliconcanvas` or `pipx install siliconcanvas` gives the same commands without activating a virtual environment.
+
+Useful headless commands:
 
 ```bash
-python3 -m pip install .
-siliconcanvas gui mw2/Inverter.MSK
-```
-
-Headless commands:
-
-```bash
-./bin/siliconcanvas info mw2/Inverter.MSK
-./bin/siliconcanvas drc mw2/Inverter.MSK --rules mw2/default.rul
-./bin/siliconcanvas extract mw2/Inverter.MSK --rules mw2/default.rul
-./bin/siliconcanvas simulate mw2/Inverter.MSK --rules mw2/default.rul --out inverter.dat
-./bin/siliconcanvas simulate mw2/Inverter.MSK --rules mw2/default.rul --out inverter.csv
-./bin/siliconcanvas convert mw2/SimpleMos.MSK /tmp/SimpleMos.cif --rules mw2/default.rul
-./bin/siliconcanvas compile-verilog mw2/Inverter.txt -o /tmp/CompiledInv.MSK --rules mw2/default.rul
+./bin/siliconcanvas info examples/Inverter.MSK
+./bin/siliconcanvas drc examples/Inverter.MSK
+./bin/siliconcanvas extract examples/Inverter.MSK
+./bin/siliconcanvas simulate examples/Inverter.MSK -o inverter.csv
+./bin/siliconcanvas op --json examples/Inverter.MSK
+./bin/siliconcanvas ac examples/Inverter.MSK -o ac.csv
+./bin/siliconcanvas convert examples/Inverter.MSK /tmp/Inverter.cif
+./bin/siliconcanvas gds examples/Inverter.MSK -o /tmp/Inverter.gds
+./bin/siliconcanvas compile-verilog examples/Inverter.txt -o /tmp/CompiledInv.MSK
 ```
 
 Optional Linux desktop entry:
@@ -53,21 +61,35 @@ Optional Linux desktop entry:
 
 ### Modern desktop editor
 
-- Three-pane workspace modeled on current layout editors: **Navigator** on the left, canvas in the center, **Layers** and **Inspector** on the right.
+- Three-pane workspace modeled on current layout editors: **Navigator** on the left, canvas in the center, **Layers** and **Inspector** on the right. Panels are dockable and restore their layout across sessions.
 - **Navigator** minimap shows the full layout and current viewport; click or drag it to pan.
-- **Layers** palette with search filter, color swatches, active-layer selection, show/hide checkboxes, and lock checkboxes that block editing on that layer.
-- Canvas with light theme, empty-state guidance, hover highlight, selection handles, dimension preview while drawing, zoom around the cursor, middle-mouse pan, fit view, and grid toggle.
-- Draw, select, move, nudge, and delete layer rectangles on a lambda grid; drag and drop `.MSK` or `.CIF` files to open them.
-- Inspector tabs for layout info, DRC summary plus navigable violation list, and extracted netlist.
-- Waveform window with `.dat` and `.csv` export; simulation plots include named output labels.
-- Analysis menu: DC operating point, AC analysis, waveform measurements, FFT spectrum, parasitics estimate, SPICE deck export, and a live process cross-section view sourced from `.rul` thickness/elevation data.
+- **Layers** palette with search filter, color swatches, active-layer selection, show/hide checkboxes, and lock checkboxes. Hidden layers are not interactive; locked layers can be inspected but not edited. Unknown layer codes appear under an extra entry so they can still be managed.
+- Canvas with light, dark, or system theme, hover feedback, selection handles, resize handles, marquee selection, dimension preview while drawing, zoom around the cursor, middle-mouse pan, fit view, fit selection, and grid toggle.
+- Editing actions: draw, select, move, nudge, resize, delete, copy, cut, paste, duplicate, select all, and an editable **Properties** tab with layer and lambda/um geometry fields. Every edit is a QUndo command with one undo step per gesture.
+- Draw, select, move, nudge, and delete layer rectangles on a lambda grid; drag and drop `.MSK` or `.CIF` files onto the window to open them.
+- Save safety: atomic `.MSK` writes, Save/Discard/Cancel prompts on close, New, Open, and drop, periodic autosave with recovery on next launch, and recent-file history.
+- Error handling: uncaught GUI exceptions and file/job failures go to a log file and a dialog with copyable details instead of a traceback.
 - Ruler tool (`M`) measures lambda and micrometre distances directly on the canvas.
-- Layer palette covers `NW`, `DN`, `DP`, `PO`, `P2`, `LI`, `CO`, `ME`, `VI`, `M2` through `M6`, all vias, `PA`, and `OP`.
+- Keyboard shortcut table under **Help > Keyboard Shortcuts** (`F1`), and a first-run welcome dialog with bundled samples.
+
+### Background analysis
+
+- Simulation, DRC, extraction, DC/AC, measurements, FFT, and parasitics run in a child worker process with a progress bar and Cancel button so the editor stays responsive.
+- Simulation options dialog for end time, time step, max steps, and floating n-well tie behavior, remembered between launches.
+- Results are marked stale when the layout changes after a job starts.
+- **Inspector** tabs:
+  - **Info**: layout summary and key hints.
+  - **DRC**: sortable/filterable violation table with rule, layer, and text filters, next/previous navigation on `F8`/`Shift+F8`, click-to-zoom, visited/waived status, marker toggle, and text/JSON report export.
+  - **Netlist**: transistor/passive table with focus-on-device, net highlight on the canvas, and the extracted SPICE text.
+  - **Properties**: editable layer and geometry for the current selection.
+- **Waveform window** built on pyqtgraph: signal list with show/hide checkboxes for every plotted net, zoom/pan, cursor readout, and export to CSV, `.dat`, PNG, and SVG.
+- Analysis menu: DC operating point, AC analysis, waveform measurements, FFT spectrum, parasitics estimate, SPICE deck export, and a live process cross-section view sourced from `.rul` thickness/elevation data.
+- **Verification of corpus layouts**: 82 layouts, 26,768 rectangles, 14 rule files, and 76/76 transistor-bearing layouts converge in the transient simulator. See [README verification notes](docs/index.md) and the local `scripts/verify.py` output.
 
 ### Formats
 
-- Reads and writes every command used by the 82 `.MSK` layouts in the reference corpus: `VERSION`, `FIG`, `FFIG`, `BB`, `SIMU`, `REC`, `TITLE`, `$` source directives, `HELP`, `RST`, `CAPA`, `SELF`, and the optional `OP` option layer.
-- Parses all 14 `.rul` files in the corpus, including legacy string CIF mappings and modern multi-section NMOS/PMOS model tables.
+- Reads and writes the command set used by the corpus `.MSK` layouts: `VERSION`, `FIG`, `FFIG`, `BB`, `SIMU`, `REC`, `TITLE`, `$` source directives, `HELP`, `RST`, `CAPA`, `SELF`, and the optional `OP` option layer.
+- Parses legacy `.rul` files, including CIF mappings and multi-section NMOS/PMOS model tables.
 - Imports and exports CIF with round-trip geometry checks.
 - Exports GDSII streams (boundary and text elements, layer numbers from the `.rul` `cif` table).
 - Exports SPICE decks (LEVEL=3 N1-N4/P1-P4 models, sources, devices, `.TRAN` and `.PROBE`) that run in ngspice.
@@ -85,86 +107,68 @@ The checker implements the rectangle-evaluable rules:
 - Contact enclosure by metal, poly, or diffusion (`r403`-`r405`) and contact-to-gate spacing (`r406`).
 - Via enclosure by the two adjacent metals (`r604`, `r804`, `ra04`, `rc04`, `re04`) and via-to-contact/via-to-poly spacing (`r603`, `r803`, `r605`).
 - Pad border rules (`rp03`, `rp04`) and pad-to-active spacing (`rp05`).
-- Option constants are defined in `siliconcanvas/data/default.rul`; legacy `.rul` files supply their own values.
+
+Option constants are defined in `siliconcanvas/data/default.rul`; legacy `.rul` files supply their own values.
 
 ### Extraction
 
 - Exact rectilinear connectivity using coordinate-compressed cells, so large sparse layouts do not allocate a full lambda grid.
 - Contacts join metal1 to poly, poly2, local interconnect, or diffusion; vias join adjacent metal layers.
-- Local interconnect (`LI`) straps short poly and diffusion they overlap, as used by `LilExplain.MSK`.
+- Local interconnect (`LI`) straps short poly and diffusion they overlap.
 - N+ well taps inside N-wells and P+ substrate taps outside N-wells.
 - CMOS transistor discovery from poly/diffusion crossings, including long-channel devices where poly is wider than the diffusion strip.
-- Shared label names are treated as one electrical net, matching the legacy node-label flow.
-- Floating N-well detection with the same warning intent as the legacy "Well Polarization Warning".
+- Shared label names are treated as one electrical net; floating N-well detection matches the legacy warning intent.
 
-### Simulation
+### Simulation and analysis
 
-- Symmetric Shichman-Hodges MOSFET model with body effect, channel-length modulation, Level 3 mobility degradation (`l3theta`), and dynamic source/drain orientation.
-- Per-device MOS option families from the `OP` option layer (`MOS1`-`MOS4`, mapping to the four `l3*` parameter blocks in `.rul`).
-- Modified nodal analysis transient solver with a DC operating-point initial guess, residual-decreasing line search, per-node voltage limiting, and adaptive sub-stepping. All 76 transistor-bearing layouts in the reference corpus converge.
+- Symmetric Shichman-Hodges MOSFET model with body effect, channel-length modulation, Level 3 mobility degradation (`l3theta`), per-device MOS option families from `OP`, and dynamic source/drain orientation.
+- Modified nodal analysis transient solver with an operating-point initial guess, residual-decreasing line search, per-node voltage limiting, and adaptive sub-stepping.
 - DC supply, clock, sine, and pulse directives from `.MSK` files: `$1`, `$0`, `$2`, `$c`, `$C`, `$s`, `$w`, `$W`.
 - Virtual resistors and capacitors from `RST` and `CAPA` as ground-referenced elements; `SELF` inductors are retained in the model but not simulated.
-- Floating N-well tie option for simulation without modifying the layout.
 - Text `.dat` and `.csv` waveform output.
-- DC operating point, small-signal AC analysis around the operating point, waveform measurements (min/max/pp/rms, rise/fall, transition delays), FFT spectrum, and per-layer parasitic RC estimates.
-- Cross-validation against `ngspice` on exported SPICE decks (see Verification).
+- DC operating point, small-signal AC around the operating point, waveform measurements, FFT spectrum, and per-layer parasitic RC estimates.
+- Cross-validation against `ngspice` on exported SPICE decks.
 
 ### Cell compiler
 
 - One-line forms with arbitrary nesting: `out=/in`, `out=in`, `out=/(a.b)`, `out=/(a+b)`, `out=a.b`, `out=a+b`, `out=(a.b)+(c.d)`, `out=(a+b)'`, `out=/a.b`.
-- Netlist forms: `inv`/`not`, `buf`, 2- to 4-input `nand`, `nor`, `and`, `or`, 2-input `xor`/`xnor`, `dreg` (master-slave DFF with reset), and `nmos`/`pmos` primitives. DSCH's optional cell-type token (`not not1 not11(...)`) is accepted.
+- Netlist forms: `inv`/`not`, `buf`, 2- to 4-input `nand`, `nor`, `and`, `or`, 2-input `xor`/`xnor`, `dreg`, `nmos`/`pmos`.
 - Generated cells use DRC-clean geometry for NAND/NOR 2-4 inputs, single-transistor cells, and the inverter, with supply rails and an N+ well tap.
-- Multi-gate layouts place cells on a padded grid and connect nets by shared labels. Automatic channel routing is not implemented yet.
-- 18 of the 22 corpus `.txt` netlists compile DRC-clean; the other four are malformed or empty (`Mul44.txt`, `Mux2Kbd.txt`, `7Seg.txt`, `Nd20x0,8.txt`).
+- Multi-gate layouts place cells on a padded grid and connect nets by shared labels. Automatic channel routing is not implemented.
+
+## CLI contract
+
+The CLI returns documented exit codes and supports a JSON envelope on every data command:
+
+- `0`: success or clean check.
+- `1`: findings or non-convergence (DRC violations, failed simulation/analysis).
+- `2`: usage, input, parse, or IO error.
+- `3`: unexpected internal error.
+
+Use `--json` for machine-readable output. `info`, `drc`, and `extract` accept multiple files. Simulation options include `--dt-ps`, `--max-steps`, and `--tstop-ns`. See [docs/reference/cli.md](docs/reference/cli.md) for the full command reference and [docs/FORMATS.md](docs/FORMATS.md) for file formats.
 
 ## Verification
 
-Run the full local verification:
-
 ```bash
-python3 -m unittest discover -s tests      # 56 tests
-python3 scripts/verify.py                  # unit tests + corpus audit + integrity check
-python3 scripts/docs-check.py              # local links, required paths, AGENTS.md budget
+pytest                                              # unit and GUI tests (fixtures only)
+ruff check .
+ruff format --check .
+mypy
+python3 scripts/docs-check.py
+python3 scripts/verify.py                           # unit tests + corpus audit + integrity check (needs mw2/)
 ```
 
-Current results with the reference corpus present:
+The self-authored fixtures in `tests/fixtures/` and examples in `examples/` let CI run without the legacy corpus. When `mw2/` is present, `scripts/verify.py` also checks:
 
 - 82/82 `.MSK` files parse and round-trip without semantic loss.
 - 26,768 rectangles, 791 labels, 48 passive markers.
 - 82/82 CIF export/import geometry round-trips.
 - 82/82 GDSII exports contain exactly one boundary per layout rectangle.
 - 14/14 `.rul` files parse.
-- 1,104 transistors extracted across the corpus with no extraction exceptions.
-- 6 layouts are passive or annotation-only and correctly yield zero transistors.
+- 1,104 transistors extracted across the corpus with no exceptions.
 - 76/76 transistor-bearing layouts converge in the transient simulator.
 - All 18 valid DSCH Verilog netlists in the corpus compile DRC-clean.
-- Compiled inverter, NAND and NOR (2-4 inputs) layouts have 0 DRC violations under the packaged default rules and under the original `default.rul`.
-- ngspice cross-validation: DC operating point agrees within 1 mV on `Inverter.MSK` (worst 1.6e-9 V), the input waveform correlates at 0.999999, and output logic transitions agree. Small edge-delay differences remain because SiliconCanvas includes a lumped 20 fF node capacitance.
-- The legacy 2001 application, run under Wine in an isolated X display, opened and simulated a layout compiled by SiliconCanvas with no well-polarization warning.
-
-The source download and the local `mw2/` copy are hash-checked against baselines in `reports/` by `scripts/verify.py`.
-
-## CLI reference
-
-```text
-siliconcanvas [gui] [file]              open the desktop editor
-siliconcanvas info FILE                 layout statistics
-siliconcanvas drc FILE [--rules RUL]    design rule check
-siliconcanvas extract FILE [--rules]    print extracted transistor netlist
-siliconcanvas simulate FILE [--rules] [--out DAT|CSV] [--max-steps N] [--dt-ps N]
-siliconcanvas convert IN OUT [--rules]  MSK -> CIF/MSK, CIF -> MSK
-siliconcanvas gds FILE [--rules] [-o OUT]       export GDSII
-siliconcanvas spice FILE [--rules] [-o OUT]     export SPICE deck
-siliconcanvas op FILE [--rules] [--time-ns T]   DC operating point
-siliconcanvas ac FILE [--rules] [--input NET] [--time-ns T] [--f-start HZ] [--f-stop HZ] [--points N] [--out CSV]
-siliconcanvas measure FILE [--rules] [--signal NET] [--threshold R] [--max-steps N]
-siliconcanvas fft FILE [--rules] [--signal NET] [--top N] [--max-steps N]
-siliconcanvas parasitics FILE [--rules]
-siliconcanvas compile-verilog IN -o OUT [--rules]
-siliconcanvas version
-```
-
-`--rules` is optional. Without it, the CLI looks for `default.rul` beside the layout, then falls back to the packaged `siliconcanvas/data/default.rul`.
+- ngspice cross-validation agrees within 1 mV on `Inverter.MSK` at the DC operating point.
 
 ## Project layout
 
@@ -177,30 +181,39 @@ siliconcanvas/
   extract.py     connectivity extraction
   simulate.py    transient MNA simulator, SPICE export
   analysis.py    DC operating point, AC, measurements, FFT, parasitics, ngspice cross-check
+  serialization.py  JSON transport for job results
+  jobs.py        background worker protocol and dispatch
   cross_section.py  process cross-section from .rul thickness/elevation
   cif.py         CIF import/export
-  gdsii.py      GDSII stream export/reader
+  gdsii.py       GDSII stream export/reader
   verilog.py     DSCH Verilog parser and cell compiler
-  cli.py         headless command line
-  gui.py         PySide6 desktop editor
-  data/          packaged default rules and icon
-tests/           unittest suite
-scripts/         verification, docs-check, and desktop install helpers
-docs/            format notes and reverse-engineering ledger
-reports/         local verification evidence (untracked)
+  cli.py         headless command line and hidden worker command
+  gui/
+    document.py, commands.py, canvas.py, main_window.py, inspector.py
+    jobs_ui.py, settings.py, recovery.py, errors.py, theme.py, waveform.py
+  data/          packaged default rules, icon, examples metadata
+examples/        self-authored sample layouts and first-inverter walkthrough
+tests/           pytest/unittest suite and self-authored fixtures
+scripts/         verification, docs-check, screenshot, and desktop helpers
+docs/            Diátaxis guide, CLI reference, format notes, and research ledger
 ```
 
 ## Known limitations
 
 - The simulator is a compact educational MOS model (Level 1-3 style), not a foundry-calibrated BSIM model. Numerical waveforms are not bit-identical to the legacy simulator, and ngspice edge timings differ slightly because of the lumped 20 fF node capacitance.
 - `$s` sine, `$w`/`$W` pulse-table interpolation, and virtual `SELF` inductor behavior are approximated; `RST` and `CAPA` are treated as ground-referenced elements.
-- DRC implements the width, spacing, enclosure, cross-layer and pad rules listed above; rule codes without a published geometric meaning in the legacy corpus (`r110`, `r210`, `r310`, `r320`, `r510`, `r710`, `r910`, `rb10`, `rd10`, `rf*`) are parsed but not checked as separate rules.
+- DRC implements the width, spacing, enclosure, cross-layer and pad rules listed above; rule codes without a published geometric meaning in the legacy corpus are parsed but not checked.
 - The Verilog compiler relies on net labels instead of a channel router, and compiles `xor`/`xnor` to 2-input only.
-- The exact `OP` option-to-model family assignment is inferred from the legacy combo order and `l3*` parameter values; it is documented as an inference in `docs/FORMATS.md`.
+- The waveform viewer plots voltage signals. Cell hierarchy, LVS, and an automatic router are not implemented in this release.
+- The exact `OP` option-to-model family assignment is inferred from the legacy combo order and `l3*` parameter values.
 - The `OP` option layer only affects per-device MOS model selection during simulation; it does not alter extraction.
-- Legacy `WinHelp` `.HLP` files are not present in the original download; the HTML help pages are reference-only inputs.
+- Native installers are built unsigned by the packaging workflow. Signing and notarization require platform accounts and certificates.
 
-See [docs/FORMATS.md](docs/FORMATS.md) for the file format notes, [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for the evidence ledger, and [docs/DESIGN_RESEARCH.md](docs/DESIGN_RESEARCH.md) for the vendor research and redesign decisions.
+See [docs/FORMATS.md](docs/FORMATS.md) for the file format notes, [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for the evidence ledger, and [docs/DESIGN_RESEARCH.md](docs/DESIGN_RESEARCH.md) for the vendor research and redesign decisions. The docs site source is in [docs/index.md](docs/index.md).
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Report security issues through the process in [SECURITY.md](SECURITY.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

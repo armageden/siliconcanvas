@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from pathlib import Path
 
@@ -59,7 +58,7 @@ CIF_TO_LAYER: dict[str, str] = {
 def _cif_scale(tech: Technology) -> tuple[int, int]:
     lambda_um = tech.lambda_um
     for digits in range(1, 6):
-        value = lambda_um * (10 ** digits)
+        value = lambda_um * (10**digits)
         if abs(value - round(value)) < 1e-6:
             return digits, int(round(value))
     return 5, max(1, int(round(lambda_um * 100000)))
@@ -136,25 +135,23 @@ def import_cif(data: bytes | str, tech: Technology, name: str = "imported") -> L
             if len(parts) >= 2:
                 token = parts[1].upper()
                 current = (
-                    layer_map.get(token)
-                    or CIF_TO_LAYER.get(parts[1].lower())
-                    or (token if token in LAYERS else None)
+                    layer_map.get(token) or CIF_TO_LAYER.get(parts[1].lower()) or (token if token in LAYERS else None)
                 )
         elif op == "P" and current:
             if len(parts) < 6:
                 continue
             count = int(parts[1])
-            vals = [float(v) for v in parts[2:2 + 2 * count]]
+            vals = [float(v) for v in parts[2 : 2 + 2 * count]]
             xs = vals[0::2]
             ys = vals[1::2]
             if not xs or not ys:
                 continue
             rects.append(
                 Rect(
-                    int(round(min(xs) / max(1e-9, lambda_um * (10 ** digits) / unit))),
-                    int(round(min(ys) / max(1e-9, lambda_um * (10 ** digits) / unit))),
-                    max(1, int(round((max(xs) - min(xs)) / max(1e-9, lambda_um * (10 ** digits) / unit)))),
-                    max(1, int(round((max(ys) - min(ys)) / max(1e-9, lambda_um * (10 ** digits) / unit)))),
+                    int(round(min(xs) / max(1e-9, lambda_um * (10**digits) / unit))),
+                    int(round(min(ys) / max(1e-9, lambda_um * (10**digits) / unit))),
+                    max(1, int(round((max(xs) - min(xs)) / max(1e-9, lambda_um * (10**digits) / unit)))),
+                    max(1, int(round((max(ys) - min(ys)) / max(1e-9, lambda_um * (10**digits) / unit)))),
                     current,
                 )
             )
@@ -162,7 +159,7 @@ def import_cif(data: bytes | str, tech: Technology, name: str = "imported") -> L
             if len(parts) < 5:
                 continue
             w, h, x, y = (float(v) for v in parts[1:5])
-            scale_um = max(1e-9, lambda_um * (10 ** digits) / unit)
+            scale_um = max(1e-9, lambda_um * (10**digits) / unit)
             rects.append(
                 Rect(
                     int(round(x / scale_um)),
@@ -174,8 +171,8 @@ def import_cif(data: bytes | str, tech: Technology, name: str = "imported") -> L
             )
         elif op == "T" and len(parts) >= 4:
             try:
-                x = int(round(float(parts[1]) / max(1e-9, lambda_um * (10 ** digits) / unit)))
-                y = int(round(float(parts[2]) / max(1e-9, lambda_um * (10 ** digits) / unit)))
+                x = int(round(float(parts[1]) / max(1e-9, lambda_um * (10**digits) / unit)))
+                y = int(round(float(parts[2]) / max(1e-9, lambda_um * (10**digits) / unit)))
             except ValueError:
                 continue
             label_text = stmt.split('"')
@@ -184,9 +181,11 @@ def import_cif(data: bytes | str, tech: Technology, name: str = "imported") -> L
 
     layout.rects = rects
     if rects:
-        xs = [r.x for r in rects] + [r.x2 for r in rects]
-        ys = [r.y for r in rects] + [r.y2 for r in rects]
-        layout.bbox = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+        x0 = min([r.x for r in rects] + [r.x2 for r in rects])
+        y0 = min([r.y for r in rects] + [r.y2 for r in rects])
+        x1 = max([r.x for r in rects] + [r.x2 for r in rects])
+        y1 = max([r.y for r in rects] + [r.y2 for r in rects])
+        layout.bbox = (int(x0), int(y0), int(x1 - x0), int(y1 - y0))
     return layout
 
 

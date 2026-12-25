@@ -19,9 +19,7 @@ _SIMU_RE = re.compile(r"^SIMU\s*#?\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"
 _REC_RE = re.compile(r"^REC\((.*)\)\s*$", re.I)
 _TITLE_RE = re.compile(r"^TITLE\s+(-?\d+)\s+(-?\d+)\s*(?:#(.*))?$", re.I)
 _HELP_RE = re.compile(r"^HELP(?:\s(.*))?$", re.I)
-_COMP_RE = re.compile(
-    r"^(RST|CAPA|SELF)\s+(-?\d+)\s+(-?\d+)(?:\s+#(.*))?$", re.I
-)
+_COMP_RE = re.compile(r"^(RST|CAPA|SELF)\s+(-?\d+)\s+(-?\d+)(?:\s+#(.*))?$", re.I)
 
 
 def _parse_rec(line: str) -> Rect | None:
@@ -68,7 +66,8 @@ def parse_msk(data: bytes | str, path: str | Path | None = None) -> Layout:
             layout.ffig_path = m.group(1).strip()
             continue
         if upper.startswith("BB(") and (m := _BB_RE.match(line)):
-            layout.bbox = tuple(int(m.group(i)) for i in range(1, 5))
+            bounds = [int(m.group(i)) for i in range(1, 5)]
+            layout.bbox = (bounds[0], bounds[1], bounds[2], bounds[3])
             continue
         if upper.startswith("SIMU"):
             m = _SIMU_RE.match(line)

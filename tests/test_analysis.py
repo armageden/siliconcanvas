@@ -9,11 +9,11 @@ from siliconcanvas.analysis import (
     fft_spectrum,
     measure_waveform,
 )
+from siliconcanvas.model import Stimulus
 from siliconcanvas.msk import load_msk
 from siliconcanvas.rules import default_rules_path, load_rul, rules_for_layout
 from siliconcanvas.simulate import export_spice, simulate
 from siliconcanvas.verilog import compile_boolean
-from siliconcanvas.model import Stimulus
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "mw2"

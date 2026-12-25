@@ -24,7 +24,8 @@ class CliTests(unittest.TestCase):
         if not (CORPUS / "Inverter.MSK").is_file():
             self.skipTest("reference corpus not present")
         r = self.run_cli("drc", "mw2/Inverter.MSK", "--rules", "mw2/default.rul")
-        self.assertEqual(r.returncode, 0)
+        # The 0.4.0 contract returns 1 when findings are reported.
+        self.assertEqual(r.returncode, 1)
         self.assertIn("Violations:", r.stdout)
         r = self.run_cli("extract", "mw2/Inverter.MSK", "--rules", "mw2/default.rul")
         self.assertEqual(r.returncode, 0)
@@ -35,6 +36,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("Converged:   True", r.stdout)
         if (CORPUS / "Inverter.txt").is_file():
             import tempfile
+
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "compiled.MSK"
                 r = self.run_cli("compile-verilog", "mw2/Inverter.txt", "-o", str(out))

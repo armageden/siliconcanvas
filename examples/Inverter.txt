@@ -1,0 +1,6 @@
+// SiliconCanvas example netlist
+module Inverter(A,nA);
+ input A;
+ output nA;
+ not inv1(nA,A);
+endmodule

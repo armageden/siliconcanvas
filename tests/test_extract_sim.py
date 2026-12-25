@@ -21,6 +21,7 @@ class ExtractSimTests(unittest.TestCase):
         layout.labels[0].stimulus = None
         # Add a clock on the input and supplies on vdd/vss.
         from siliconcanvas.model import Stimulus
+
         mapping = {lab.text: lab for lab in layout.labels}
         mapping["in"].stimulus = Stimulus("c", ("1000", "0", "0.50", "0.55", "1.05", "1.10"))
         mapping["vdd"].stimulus = Stimulus("1", ("1000", "0"))
@@ -50,6 +51,7 @@ class ExtractSimTests(unittest.TestCase):
     def test_compiled_nand_truth_table(self):
         from siliconcanvas.model import Stimulus
         from siliconcanvas.verilog import compile_verilog, parse_verilog
+
         module, errors = parse_verilog("module m(a,b,y); input a,b; output y; nand n1(y,a,b); endmodule")
         self.assertEqual(errors, [])
         layout = compile_verilog(module, self.tech)
@@ -71,9 +73,11 @@ class ExtractSimTests(unittest.TestCase):
         result = simulate(layout, self.tech, nl, max_steps=500)
         self.assertTrue(result.converged)
         import numpy as np
+
         def at(t):
             k = int(np.argmin(abs(result.time_ns - t)))
             return result.voltages["a"][k] > 0.5, result.voltages["b"][k] > 0.5, result.voltages["y"][k] > 0.5
+
         self.assertEqual(at(0.2), (False, False, True))
         self.assertEqual(at(0.8), (True, False, True))
         self.assertEqual(at(1.8), (True, True, False))

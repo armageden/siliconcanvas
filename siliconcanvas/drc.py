@@ -120,13 +120,11 @@ def _covers(rects: list[Rect], x0: int, y0: int, x1: int, y1: int) -> bool:
         span = bytes([1]) * (ix1 - ix0)
         for yy in range(iy0, iy1):
             base = (yy - y0) * w + (ix0 - x0)
-            grid[base:base + len(span)] = span
+            grid[base : base + len(span)] = span
     return 0 not in grid
 
 
-def _spacing_violations(
-    rects: list[Rect], layer: str, rule: str, label: str, required: float
-) -> list[Violation]:
+def _spacing_violations(rects: list[Rect], layer: str, rule: str, label: str, required: float) -> list[Violation]:
     if required <= 0 or len(rects) < 2:
         return []
     ordered = sorted(rects, key=lambda r: (r.x, r.y))
@@ -146,8 +144,15 @@ def _spacing_violations(
                 x, y, w, h = _union_bounds(a, b)
                 out.append(
                     Violation(
-                        rule, f"{label} {gap:g} < {required:g} lambda", layer,
-                        x, y, w, h, gap, required,
+                        rule,
+                        f"{label} {gap:g} < {required:g} lambda",
+                        layer,
+                        x,
+                        y,
+                        w,
+                        h,
+                        gap,
+                        required,
                     )
                 )
     return out
@@ -168,8 +173,9 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
             measured = min(r.w, r.h)
             if measured < required - 1e-9:
                 violations.append(
-                    Violation(rule, f"{label} {measured} < {required:g} lambda", layer,
-                              r.x, r.y, r.w, r.h, measured, required)
+                    Violation(
+                        rule, f"{label} {measured} < {required:g} lambda", layer, r.x, r.y, r.w, r.h, measured, required
+                    )
                 )
 
     # Same-layer spacing. Metals may have width-dependent spacing rules such
@@ -180,9 +186,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
         if layer in ("DN", "DP"):
             continue
         if layer in width_dependent and _is_width_dependent(tech, rule):
-            violations.extend(
-                _width_dependent_spacing(by_layer.get(layer, []), layer, rule, label, tech)
-            )
+            violations.extend(_width_dependent_spacing(by_layer.get(layer, []), layer, rule, label, tech))
             continue
         violations.extend(_spacing_violations(by_layer.get(layer, []), layer, rule, label, required))
 
@@ -203,29 +207,39 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
             required_box = (dp.x - margin, dp.y - margin, dp.w + 2 * margin, dp.h + 2 * margin)
             if not _covers(
                 nw_rects,
-                required_box[0], required_box[1],
-                required_box[0] + required_box[2], required_box[1] + required_box[3],
+                required_box[0],
+                required_box[1],
+                required_box[0] + required_box[2],
+                required_box[1] + required_box[3],
             ):
                 violations.append(
-                    Violation("r203", "N-well must enclose P+ diffusion", "NW/DP",
-                              required_box[0], required_box[1], required_box[2], required_box[3],
-                              None, margin)
+                    Violation(
+                        "r203",
+                        "N-well must enclose P+ diffusion",
+                        "NW/DP",
+                        required_box[0],
+                        required_box[1],
+                        required_box[2],
+                        required_box[3],
+                        None,
+                        margin,
+                    )
                 )
 
     # N-well to unrelated N+ diffusion spacing.
     r204 = tech.rule_value("r204")
     if r204 > 0 and nw_rects:
         violations.extend(
-            _cross_spacing(nw_rects, by_layer.get("DN", []), "NW/DN", "r204",
-                           "N-well to N+ diffusion spacing", r204)
+            _cross_spacing(nw_rects, by_layer.get("DN", []), "NW/DN", "r204", "N-well to N+ diffusion spacing", r204)
         )
 
     # N+ to P+ diffusion spacing (r205, "distance diffn/diffp").
     r205 = tech.rule_value("r205")
     if r205 > 0:
         violations.extend(
-            _cross_spacing(by_layer.get("DN", []), by_layer.get("DP", []), "DN/DP", "r205",
-                           "N+ to P+ diffusion spacing", r205)
+            _cross_spacing(
+                by_layer.get("DN", []), by_layer.get("DP", []), "DN/DP", "r205", "N+ to P+ diffusion spacing", r205
+            )
         )
         # Also apply r205 when it is stricter than r202 between same-type diffusions?
         # The legacy comment explicitly says diffn/diffp, so only cross-type here.
@@ -240,8 +254,7 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
     r305 = tech.rule_value("r305")
     if r305 > 0 and po_rects and active_all:
         violations.extend(
-            _cross_spacing(po_rects, active_all, "PO/DN/DP", "r305",
-                            "Poly to unrelated diffusion spacing", r305)
+            _cross_spacing(po_rects, active_all, "PO/DN/DP", "r305", "Poly to unrelated diffusion spacing", r305)
         )
     r307 = tech.rule_value("r307")
     if r307 > 0 and po_rects and active_all:
@@ -270,8 +283,9 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
             if extensions and min(extensions) < r307 - 1e-9:
                 extra = min(extensions)
                 violations.append(
-                    Violation("r307", f"Extra gate poly {extra} < {r307:g} lambda", "PO",
-                              po.x, po.y, po.w, po.h, extra, r307)
+                    Violation(
+                        "r307", f"Extra gate poly {extra} < {r307:g} lambda", "PO", po.x, po.y, po.w, po.h, extra, r307
+                    )
                 )
 
     # High-voltage gate length (r303) applies to devices inside an OP option layer
@@ -292,8 +306,17 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                 length = min(ix1 - ix0, iy1 - iy0)
                 if length < r303 - 1e-9:
                     violations.append(
-                        Violation("r303", f"High-voltage gate length {length} < {r303:g} lambda",
-                                  "PO", ix0, iy0, ix1 - ix0, iy1 - iy0, length, r303)
+                        Violation(
+                            "r303",
+                            f"High-voltage gate length {length} < {r303:g} lambda",
+                            "PO",
+                            ix0,
+                            iy0,
+                            ix1 - ix0,
+                            iy1 - iy0,
+                            length,
+                            r303,
+                        )
                     )
 
     # Contact to gate spacing (r406). "Gate" means the channel poly that overlaps
@@ -302,14 +325,9 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
     co_rects = by_layer.get("CO", [])
     r406 = tech.rule_value("r406")
     if r406 > 0 and co_rects and po_rects and active_all:
-        gate_poly = [
-            po for po in po_rects if any(po.intersects(a) for a in active_all)
-        ]
+        gate_poly = [po for po in po_rects if any(po.intersects(a) for a in active_all)]
         if gate_poly:
-            violations.extend(
-                _cross_spacing(co_rects, gate_poly, "CO/PO", "r406",
-                                "Contact to gate spacing", r406)
-            )
+            violations.extend(_cross_spacing(co_rects, gate_poly, "CO/PO", "r406", "Contact to gate spacing", r406))
 
     # Via to unrelated contact (r603 for VI, r803 for V2) and via to poly (r605).
     for via_layer, rule, label in (
@@ -321,26 +339,21 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
     ):
         required = tech.rule_value(rule)
         if required > 0 and by_layer.get(via_layer) and co_rects:
-            violations.extend(
-                _cross_spacing(by_layer[via_layer], co_rects, f"{via_layer}/CO", rule,
-                                label, required)
-            )
+            violations.extend(_cross_spacing(by_layer[via_layer], co_rects, f"{via_layer}/CO", rule, label, required))
     r605 = tech.rule_value("r605")
     if r605 > 0 and po_rects:
         for via_layer in ("VI", "V2", "V3", "V4", "V5"):
             if by_layer.get(via_layer):
                 violations.extend(
-                    _cross_spacing(by_layer[via_layer], po_rects, f"{via_layer}/PO", "r605",
-                                    "Via to poly spacing", r605)
+                    _cross_spacing(
+                        by_layer[via_layer], po_rects, f"{via_layer}/PO", "r605", "Via to poly spacing", r605
+                    )
                 )
 
     # Metal 2 to contact spacing (r703 in legacy files).
     r703 = tech.rule_value("r703")
     if r703 > 0 and co_rects and by_layer.get("M2"):
-        violations.extend(
-            _cross_spacing(by_layer["M2"], co_rects, "M2/CO", "r703",
-                            "Metal 2 to contact spacing", r703)
-        )
+        violations.extend(_cross_spacing(by_layer["M2"], co_rects, "M2/CO", "r703", "Metal 2 to contact spacing", r703))
 
     # Pad rules: rp03 border to vias, rp04 border to metal, rp05 to unrelated active.
     pa_rects = by_layer.get("PA", [])
@@ -356,8 +369,17 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                         if via.x < inner[0] or via.y < inner[1] or via.x2 > inner[2] or via.y2 > inner[3]:
                             if via.x < pa.x2 and pa.x < via.x2 and via.y < pa.y2 and pa.y < via.y2:
                                 violations.append(
-                                    Violation("rp03", "Via too close to pad border", f"PA/{via_layer}",
-                                              via.x, via.y, via.w, via.h, None, rp03)
+                                    Violation(
+                                        "rp03",
+                                        "Via too close to pad border",
+                                        f"PA/{via_layer}",
+                                        via.x,
+                                        via.y,
+                                        via.w,
+                                        via.h,
+                                        None,
+                                        rp03,
+                                    )
                                 )
         if rp04 > 0:
             for pa in pa_rects:
@@ -367,13 +389,21 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
                         if m.x < inner[0] or m.y < inner[1] or m.x2 > inner[2] or m.y2 > inner[3]:
                             if m.x < pa.x2 and pa.x < m.x2 and m.y < pa.y2 and pa.y < m.y2:
                                 violations.append(
-                                    Violation("rp04", "Metal too close to pad border", f"PA/{layer}",
-                                              m.x, m.y, m.w, m.h, None, rp04)
+                                    Violation(
+                                        "rp04",
+                                        "Metal too close to pad border",
+                                        f"PA/{layer}",
+                                        m.x,
+                                        m.y,
+                                        m.w,
+                                        m.h,
+                                        None,
+                                        rp04,
+                                    )
                                 )
         if rp05 > 0:
             violations.extend(
-                _cross_spacing(pa_rects, active_all, "PA/DN/DP", "rp05",
-                                "Pad to unrelated active spacing", rp05)
+                _cross_spacing(pa_rects, active_all, "PA/DN/DP", "rp05", "Pad to unrelated active spacing", rp05)
             )
 
     # Contact enclosure and connectivity checks.
@@ -387,26 +417,38 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
     )
     for co in by_layer.get("CO", []):
         if me_rects and r403 > 0:
-            if not _covers(
-                me_rects, co.x - r403, co.y - r403, co.x2 + r403, co.y2 + r403
-            ):
+            if not _covers(me_rects, co.x - r403, co.y - r403, co.x2 + r403, co.y2 + r403):
                 violations.append(
-                    Violation("r403", "Metal 1 must enclose contact", "CO/ME",
-                              co.x - r403, co.y - r403, co.w + 2 * r403, co.h + 2 * r403,
-                              None, r403)
+                    Violation(
+                        "r403",
+                        "Metal 1 must enclose contact",
+                        "CO/ME",
+                        co.x - r403,
+                        co.y - r403,
+                        co.w + 2 * r403,
+                        co.h + 2 * r403,
+                        None,
+                        r403,
+                    )
                 )
-        poly_ok = bool(poly_rects) and r404 > 0 and _covers(
-            poly_rects, co.x - r404, co.y - r404, co.x2 + r404, co.y2 + r404
+        poly_ok = (
+            bool(poly_rects) and r404 > 0 and _covers(poly_rects, co.x - r404, co.y - r404, co.x2 + r404, co.y2 + r404)
         )
-        diff_ok = bool(active_rects) and _covers(
-            active_rects, co.x - r405, co.y - r405, co.x2 + r405, co.y2 + r405
-        )
+        diff_ok = bool(active_rects) and _covers(active_rects, co.x - r405, co.y - r405, co.x2 + r405, co.y2 + r405)
         if not (poly_ok or diff_ok):
             margin = r404 if poly_rects else r405
             violations.append(
-                Violation("r404", "Contact must land on poly or diffusion", "CO/PO/DN/DP",
-                          co.x - margin, co.y - margin, co.w + 2 * margin, co.h + 2 * margin,
-                          None, margin)
+                Violation(
+                    "r404",
+                    "Contact must land on poly or diffusion",
+                    "CO/PO/DN/DP",
+                    co.x - margin,
+                    co.y - margin,
+                    co.w + 2 * margin,
+                    co.h + 2 * margin,
+                    None,
+                    margin,
+                )
             )
 
     # Via enclosure by the two adjacent metals.
@@ -417,13 +459,19 @@ def check_drc(layout: Layout, tech: Technology) -> list[Violation]:
             for metal, rects in ((lower, lower_rects), (upper, upper_rects)):
                 if not rects or margin <= 0:
                     continue
-                if not _covers(
-                    rects, via.x - margin, via.y - margin, via.x2 + margin, via.y2 + margin
-                ):
+                if not _covers(rects, via.x - margin, via.y - margin, via.x2 + margin, via.y2 + margin):
                     violations.append(
-                        Violation(rule, f"{metal} must enclose {via_layer}", f"{via_layer}/{metal}",
-                                  via.x - margin, via.y - margin, via.w + 2 * margin, via.h + 2 * margin,
-                                  None, margin)
+                        Violation(
+                            rule,
+                            f"{metal} must enclose {via_layer}",
+                            f"{via_layer}/{metal}",
+                            via.x - margin,
+                            via.y - margin,
+                            via.w + 2 * margin,
+                            via.h + 2 * margin,
+                            None,
+                            margin,
+                        )
                     )
 
     return violations
@@ -446,8 +494,7 @@ def _cross_spacing(
             gap = _gap(a, b)
             if 0.0 < gap < required - 1e-9:
                 x, y, w, h = _union_bounds(a, b)
-                out.append(Violation(rule, f"{label} {gap:g} < {required:g} lambda", layer,
-                                     x, y, w, h, gap, required))
+                out.append(Violation(rule, f"{label} {gap:g} < {required:g} lambda", layer, x, y, w, h, gap, required))
     return out
 
 
@@ -469,9 +516,7 @@ def _max_rule_spacing(tech: Technology, rule: str) -> float:
     return max(spacings)
 
 
-def _width_dependent_spacing(
-    rects: list[Rect], layer: str, rule: str, label: str, tech: Technology
-) -> list[Violation]:
+def _width_dependent_spacing(rects: list[Rect], layer: str, rule: str, label: str, tech: Technology) -> list[Violation]:
     if len(rects) < 2:
         return []
     max_required = _max_rule_spacing(tech, rule)
@@ -495,10 +540,7 @@ def _width_dependent_spacing(
             required = tech.rule_value_for_width(rule, max(wa, min(b.w, b.h)))
             if gap < required - 1e-9:
                 x, y, w, h = _union_bounds(a, b)
-                out.append(
-                    Violation(rule, f"{label} {gap:g} < {required:g} lambda", layer,
-                              x, y, w, h, gap, required)
-                )
+                out.append(Violation(rule, f"{label} {gap:g} < {required:g} lambda", layer, x, y, w, h, gap, required))
     return out
 
 

@@ -4,20 +4,43 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from collections import Counter
 from pathlib import Path
 
-from .cif import export_cif, import_cif, load_cif, save_cif
-from .gdsii import export_gds, save_gds
+from . import __version__
+from .cif import export_cif, import_cif, load_cif
 from .drc import check_drc
 from .extract import Netlist, extract_netlist
-from .model import LAYERS, layer_info
-from .msk import dumps_msk, load_msk, parse_msk, save_msk
-from .rules import Technology, rules_for_layout
-from .simulate import SimulationResult, export_spice, simulate
+from .gdsii import export_gds, save_gds
+from .jobs import worker_main
+from .msk import load_msk, save_msk
+from .rules import rules_for_layout
+from .simulate import export_spice, simulate
 
-VERSION = "0.3.0"
+EXIT_OK = 0
+EXIT_FINDINGS = 1
+EXIT_USAGE = 2
+EXIT_INTERNAL = 3
+
+
+class CliError(Exception):
+    """Invalid input or usage error that maps to exit code 2."""
+
+
+def _envelope(command: str, data, ok: bool = True) -> dict:
+    return {
+        "tool": "siliconcanvas",
+        "version": __version__,
+        "command": command,
+        "ok": ok,
+        "data": data,
+    }
+
+
+def _print_json(command: str, data, ok: bool = True) -> None:
+    print(json.dumps(_envelope(command, data, ok), indent=2))
 
 
 def _spice_netlist(nl: Netlist) -> str:
@@ -39,6 +62,8 @@ def _spice_netlist(nl: Netlist) -> str:
 
 
 def _load_input(path: Path, rules: str | None) -> tuple:
+    if not path.is_file():
+        raise CliError(f"input file not found: {path}")
     tech = rules_for_layout(path, rules)
     suffix = path.suffix.lower()
     if suffix == ".cif":
@@ -46,13 +71,20 @@ def _load_input(path: Path, rules: str | None) -> tuple:
     elif suffix in (".msk", ""):
         layout = load_msk(path)
     else:
-        raise SystemExit(f"unsupported input format: {path.suffix}")
+        raise CliError(f"unsupported input format: {path.suffix}")
     return layout, tech
 
 
-def cmd_info(args: argparse.Namespace) -> int:
-    path = Path(args.file)
-    layout = load_msk(path) if path.suffix.lower() != ".cif" else load_cif(path, rules_for_layout(path, args.rules))
+def cmd_version(args: argparse.Namespace) -> int:
+    if args.json:
+        _print_json("version", {"version": __version__})
+    else:
+        print(f"siliconcanvas {__version__}")
+    return EXIT_OK
+
+
+def _info_for(path: Path, rules: str | None) -> tuple[dict, str]:
+    layout, _tech = _load_input(path, rules)
     by_layer = Counter(r.layer for r in layout.rects)
     data = {
         "file": str(path),
@@ -65,78 +97,126 @@ def cmd_info(args: argparse.Namespace) -> int:
         "simu_ns": layout.simu_ns,
         "version": layout.version,
     }
+    text_lines = [
+        f"File:       {path}",
+        f"Name:       {layout.name}",
+        f"Rectangles: {len(layout.rects)}",
+        f"Bounds:     {layout.bounds()} (lambda)",
+        "Layers:     " + ", ".join(f"{k}={v}" for k, v in sorted(by_layer.items())),
+        f"Labels:     {len(layout.labels)}",
+        f"Passives:   {len(layout.components)}",
+        f"Sim time:   {layout.simu_ns:g} ns",
+    ]
+    return data, "\n".join(text_lines)
+
+
+def cmd_info(args: argparse.Namespace) -> int:
+    results = []
+    for file_name in args.files:
+        data, text = _info_for(Path(file_name), args.rules)
+        results.append((data, text))
     if args.json:
-        print(json.dumps(data, indent=2))
-        return 0
-    print(f"File:       {path}")
-    print(f"Name:       {layout.name}")
-    print(f"Rectangles: {len(layout.rects)}")
-    print(f"Bounds:     {layout.bounds()} (lambda)")
-    print(f"Layers:     " + ", ".join(f"{k}={v}" for k, v in sorted(by_layer.items())))
-    print(f"Labels:     {len(layout.labels)}")
-    print(f"Passives:   {len(layout.components)}")
-    print(f"Sim time:   {layout.simu_ns:g} ns")
-    return 0
+        payload = results[0][0] if len(results) == 1 else [item[0] for item in results]
+        _print_json("info", payload)
+    else:
+        print("\n\n".join(item[1] for item in results))
+    return EXIT_OK
+
+
+def _drc_for(path: Path, rules: str | None, limit: int = 40) -> tuple[dict, list, str]:
+    layout, tech = _load_input(path, rules)
+    violations = check_drc(layout, tech)
+    data = {
+        "file": str(path),
+        "count": len(violations),
+        "clean": not violations,
+        "violations": [v.to_dict() for v in violations],
+    }
+    counts = Counter(v.rule for v in violations)
+    lines = [
+        f"File: {path}",
+        f"Technology: {tech.name}",
+        f"Violations: {len(violations)}",
+    ]
+    for rule, count in sorted(counts.items()):
+        lines.append(f"  {rule}: {count}")
+    for v in violations[:limit]:
+        lines.append(f"{v.rule} [{v.layer}] ({v.x},{v.y},{v.w},{v.h}): {v.message}")
+    if len(violations) > limit:
+        lines.append(f"... {len(violations) - limit} more (use --limit or --json)")
+    return data, violations, "\n".join(lines)
 
 
 def cmd_drc(args: argparse.Namespace) -> int:
-    path = Path(args.file)
-    layout, tech = _load_input(path, args.rules)
-    violations = check_drc(layout, tech)
+    results = []
+    any_violations = False
+    for file_name in args.files:
+        data, violations, text = _drc_for(Path(file_name), args.rules, args.limit)
+        results.append((data, text))
+        if violations:
+            any_violations = True
     if args.json:
-        print(json.dumps([v.to_dict() for v in violations], indent=2))
-        return 0
-    counts = Counter(v.rule for v in violations)
-    print(f"Technology: {tech.name}")
-    print(f"Violations: {len(violations)}")
-    for rule, count in sorted(counts.items()):
-        print(f"  {rule}: {count}")
-    for v in violations[:args.limit]:
-        print(f"{v.rule} [{v.layer}] ({v.x},{v.y},{v.w},{v.h}): {v.message}")
-    if len(violations) > args.limit:
-        print(f"... {len(violations) - args.limit} more (use --limit or --json)")
-    return 0
+        payload = results[0][0] if len(results) == 1 else [item[0] for item in results]
+        _print_json("drc", payload, ok=not any_violations)
+    else:
+        print("\n\n".join(item[1] for item in results))
+    return EXIT_FINDINGS if any_violations else EXIT_OK
+
+
+def _extract_for(path: Path, rules: str | None) -> tuple[dict, str]:
+    layout, tech = _load_input(path, rules)
+    netlist = extract_netlist(layout, tech.lambda_um)
+    return netlist.to_dict(), _spice_netlist(netlist)
 
 
 def cmd_extract(args: argparse.Namespace) -> int:
-    path = Path(args.file)
-    layout, tech = _load_input(path, args.rules)
-    netlist = extract_netlist(layout, tech.lambda_um)
+    results = []
+    for file_name in args.files:
+        data, text = _extract_for(Path(file_name), args.rules)
+        results.append((data, text))
     if args.json:
-        print(json.dumps(netlist.to_dict(), indent=2))
-        return 0
-    print(_spice_netlist(netlist), end="")
-    return 0
+        payload = results[0][0] if len(results) == 1 else [item[0] for item in results]
+        _print_json("extract", payload)
+    else:
+        print("\n".join(item[1] for item in results), end="")
+    return EXIT_OK
 
 
 def cmd_simulate(args: argparse.Namespace) -> int:
     path = Path(args.file)
     layout, tech = _load_input(path, args.rules)
     dt_ns = args.dt_ps / 1000.0 if args.dt_ps is not None else None
-    result = simulate(layout, tech, dt_ns=dt_ns, max_steps=args.max_steps)
+    result = simulate(
+        layout,
+        tech,
+        dt_ns=dt_ns,
+        max_steps=args.max_steps,
+        tstop_ns=args.tstop_ns,
+    )
     if args.out:
         if Path(args.out).suffix.lower() == ".csv":
             result.write_csv(args.out)
         else:
             result.write_dat(args.out, f"SiliconCanvas simulation of {layout.name}")
+    ok = result.converged
     if args.json:
-        print(json.dumps(result.to_dict(), indent=2))
-        return 0
-    print(f"Layout:      {layout.name}")
-    print(f"Converged:   {result.converged}")
-    print(f"Time span:   {result.time_ns[0]:g}..{result.time_ns[-1]:g} ns ({len(result.time_ns) - 1} steps)")
-    print(f"Time step:   {result.timestep_ns:g} ns")
-    for w in result.warnings:
-        print(f"warning: {w}")
-    print("Plotted nets:")
-    for name in result.plot_nets:
-        volts = result.voltages.get(name)
-        if volts is None:
-            continue
-        print(f"  {name}: final={volts[-1]:.4g} V min={volts.min():.4g} V max={volts.max():.4g} V")
-    if args.out:
-        print(f"Wrote waveform: {args.out}")
-    return 0
+        _print_json("simulate", result.to_dict(), ok=ok)
+    else:
+        print(f"Layout:      {layout.name}")
+        print(f"Converged:   {result.converged}")
+        print(f"Time span:   {result.time_ns[0]:g}..{result.time_ns[-1]:g} ns ({len(result.time_ns) - 1} steps)")
+        print(f"Time step:   {result.timestep_ns:g} ns")
+        for w in result.warnings:
+            print(f"warning: {w}")
+        print("Plotted nets:")
+        for name in result.plot_nets:
+            volts = result.voltages.get(name)
+            if volts is None:
+                continue
+            print(f"  {name}: final={volts[-1]:.4g} V min={volts.min():.4g} V max={volts.max():.4g} V")
+        if args.out:
+            print(f"Wrote waveform: {args.out}")
+    return EXIT_OK if ok else EXIT_FINDINGS
 
 
 def cmd_op(args: argparse.Namespace) -> int:
@@ -145,20 +225,21 @@ def cmd_op(args: argparse.Namespace) -> int:
     path = Path(args.file)
     layout, tech = _load_input(path, args.rules)
     op = dc_operating_point(layout, tech, time_ns=args.time_ns)
+    ok = op.converged
     if args.json:
-        print(json.dumps(op.to_dict(), indent=2))
-        return 0
-    print(f"Layout:     {layout.name}")
-    print(f"Converged:  {op.converged}")
-    for w in op.warnings:
-        print(f"warning: {w}")
-    print("Node voltages (V):")
-    for name, value in op.voltages.items():
-        print(f"  {name:16s} {value:.6g}")
-    print("Device currents (A):")
-    for name, value in op.currents.items():
-        print(f"  {name:16s} {value:.6g}")
-    return 0
+        _print_json("op", op.to_dict(), ok=ok)
+    else:
+        print(f"Layout:     {layout.name}")
+        print(f"Converged:  {op.converged}")
+        for w in op.warnings:
+            print(f"warning: {w}")
+        print("Node voltages (V):")
+        for name, value in op.voltages.items():
+            print(f"  {name:16s} {value:.6g}")
+        print("Device currents (A):")
+        for name, value in op.currents.items():
+            print(f"  {name:16s} {value:.6g}")
+    return EXIT_OK if ok else EXIT_FINDINGS
 
 
 def cmd_ac(args: argparse.Namespace) -> int:
@@ -181,61 +262,64 @@ def cmd_ac(args: argparse.Namespace) -> int:
             vals = ",".join(f"{ac.magnitudes[n][i]:.6g}" for n in ac.plot_nets)
             lines.append(f"{freq:.6g},{vals}")
         Path(args.out).write_text("\n".join(lines) + "\n", encoding="utf-8")
-        print(f"Wrote AC magnitudes: {args.out}")
     if args.json:
-        print(json.dumps(ac.to_dict(), indent=2))
-        return 0
-    print(f"AC analysis of {layout.name} (input: {args.input or 'auto'}, t={args.time_ns:g} ns)")
-    header = "freq(Hz)      " + "".join(f"{n:>14s}" for n in ac.plot_nets)
-    print(header)
-    for i, freq in enumerate(ac.frequencies_hz):
-        row = f"{freq:12.4g}  " + "".join(f"{ac.magnitudes[n][i]:14.5g}" for n in ac.plot_nets)
-        print(row)
-    for w in ac.warnings:
-        print(f"warning: {w}")
-    return 0
+        _print_json("ac", ac.to_dict())
+    else:
+        if args.out:
+            print(f"Wrote AC magnitudes: {args.out}")
+        print(f"AC analysis of {layout.name} (input: {args.input or 'auto'}, t={args.time_ns:g} ns)")
+        header = "freq(Hz)      " + "".join(f"{n:>14s}" for n in ac.plot_nets)
+        print(header)
+        for i, freq in enumerate(ac.frequencies_hz):
+            row = f"{freq:12.4g}  " + "".join(f"{ac.magnitudes[n][i]:14.5g}" for n in ac.plot_nets)
+            print(row)
+        for w in ac.warnings:
+            print(f"warning: {w}")
+    return EXIT_OK
 
 
-def cmd_measure(args: argparse.Namespace) -> int:
+def _simulation_from_steps(args: argparse.Namespace) -> tuple:
     from .analysis import measure_waveform
 
     path = Path(args.file)
     layout, tech = _load_input(path, args.rules)
     dt_ns = args.dt_ps / 1000.0 if args.dt_ps is not None else None
     result = simulate(layout, tech, dt_ns=dt_ns, max_steps=args.max_steps)
+    return layout, result, measure_waveform
+
+
+def cmd_measure(args: argparse.Namespace) -> int:
+    layout, result, measure_waveform = _simulation_from_steps(args)
     signals = [args.signal] if args.signal else result.plot_nets
-    data = {}
-    for sig in signals:
-        data[sig] = measure_waveform(result, sig, threshold_ratio=args.threshold).to_dict()
+    data = {sig: measure_waveform(result, sig, threshold_ratio=args.threshold).to_dict() for sig in signals}
+    ok = result.converged
     if args.json:
-        print(json.dumps(data, indent=2))
-        return 0
-    print(f"Measurements for {layout.name} (converged={result.converged})")
-    for sig, values in data.items():
-        print(f"  {sig}:")
-        for key, value in values.items():
-            print(f"    {key:14s} {value if value is not None else 'n/a'}")
-    return 0
+        _print_json("measure", {"converged": ok, "signals": data}, ok=ok)
+    else:
+        print(f"Measurements for {layout.name} (converged={result.converged})")
+        for sig, values in data.items():
+            print(f"  {sig}:")
+            for key, value in values.items():
+                print(f"    {key:14s} {value if value is not None else 'n/a'}")
+    return EXIT_OK if ok else EXIT_FINDINGS
 
 
 def cmd_fft(args: argparse.Namespace) -> int:
     from .analysis import fft_spectrum
 
-    path = Path(args.file)
-    layout, tech = _load_input(path, args.rules)
-    dt_ns = args.dt_ps / 1000.0 if args.dt_ps is not None else None
-    result = simulate(layout, tech, dt_ns=dt_ns, max_steps=args.max_steps)
+    layout, result, _ = _simulation_from_steps(args)
     signals = [args.signal] if args.signal else result.plot_nets
     data = {sig: fft_spectrum(result, sig, top_n=args.top) for sig in signals}
+    ok = result.converged
     if args.json:
-        print(json.dumps({k: {"dominant": v["dominant"]} for k, v in data.items()}, indent=2))
-        return 0
-    print(f"FFT of {layout.name} (converged={result.converged})")
-    for sig, spectrum in data.items():
-        print(f"  {sig}:")
-        for item in spectrum["dominant"]:
-            print(f"    {item['frequency_hz']:14.6g} Hz  magnitude={item['magnitude']:.6g}")
-    return 0
+        _print_json("fft", {"converged": ok, "signals": data}, ok=ok)
+    else:
+        print(f"FFT of {layout.name} (converged={result.converged})")
+        for sig, spectrum in data.items():
+            print(f"  {sig}:")
+            for item in spectrum["dominant"]:
+                print(f"    {item['frequency_hz']:14.6g} Hz  magnitude={item['magnitude']:.6g}")
+    return EXIT_OK if ok else EXIT_FINDINGS
 
 
 def cmd_parasitics(args: argparse.Namespace) -> int:
@@ -245,12 +329,12 @@ def cmd_parasitics(args: argparse.Namespace) -> int:
     layout, tech = _load_input(path, args.rules)
     data = estimate_parasitics(layout, tech)
     if args.json:
-        print(json.dumps(data, indent=2))
-        return 0
-    print(f"Estimated parasitics for {layout.name}")
-    for layer, entry in data.items():
-        print(f"  {layer:4s} resistance={entry['squares_resistance_ohm']:g} ohm  cap={entry['cap_f']:g} F")
-    return 0
+        _print_json("parasitics", data)
+    else:
+        print(f"Estimated parasitics for {layout.name}")
+        for layer, entry in data.items():
+            print(f"  {layer:4s} resistance={entry['squares_resistance_ohm']:g} ohm  cap={entry['cap_f']:g} F")
+    return EXIT_OK
 
 
 def cmd_spice(args: argparse.Namespace) -> int:
@@ -259,29 +343,42 @@ def cmd_spice(args: argparse.Namespace) -> int:
     deck = export_spice(layout, tech)
     if args.out:
         Path(args.out).write_text(deck, encoding="utf-8")
+    if args.json:
+        data = {"input": str(path), "out": args.out, "lines": len(deck.splitlines()), "deck": deck}
+        _print_json("spice", data)
+    elif args.out:
         print(f"Wrote SPICE deck: {args.out}")
     else:
         print(deck, end="")
-    return 0
+    return EXIT_OK
 
 
 def cmd_gds(args: argparse.Namespace) -> int:
     path = Path(args.file)
     layout, tech = _load_input(path, args.rules)
     out = Path(args.out) if args.out else path.with_suffix(".gds")
+    payload = export_gds(layout, tech, name=out.stem)
     save_gds(layout, tech, out, name=out.stem)
-    print(f"Wrote GDSII: {out} ({len(export_gds(layout, tech, name=out.stem))} bytes)")
-    return 0
+    data = {"input": str(path), "output": str(out), "bytes": len(payload)}
+    if args.json:
+        _print_json("gds", data)
+    else:
+        print(f"Wrote GDSII: {out} ({len(payload)} bytes)")
+    return EXIT_OK
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
     src = Path(args.input)
     dst = Path(args.output)
+    if not src.is_file():
+        raise CliError(f"input file not found: {src}")
     tech = rules_for_layout(src, args.rules)
     if src.suffix.lower() == ".cif":
         layout = import_cif(src.read_bytes(), tech, name=dst.stem if dst.suffix.lower() not in (".cif",) else src.stem)
-    else:
+    elif src.suffix.lower() in (".msk", ""):
         layout = load_msk(src)
+    else:
+        raise CliError(f"unsupported input format: {src.suffix}")
     if dst.suffix.lower() == ".cif":
         dst.write_text(export_cif(layout, tech), encoding="latin-1", errors="replace")
     elif dst.suffix.lower() in (".gds", ".gds2", ".gdsii"):
@@ -293,20 +390,30 @@ def cmd_convert(args: argparse.Namespace) -> int:
         layout.ffig_path = str(dst)
         save_msk(layout, dst)
     else:
-        raise SystemExit(f"unsupported output format: {dst.suffix}")
-    print(f"Wrote {dst} ({len(layout.rects)} rectangles)")
-    return 0
+        raise CliError(f"unsupported output format: {dst.suffix}")
+    data = {"input": str(src), "output": str(dst), "rects": len(layout.rects)}
+    if args.json:
+        _print_json("convert", data)
+    else:
+        print(f"Wrote {dst} ({len(layout.rects)} rectangles)")
+    return EXIT_OK
 
 
 def cmd_compile_verilog(args: argparse.Namespace) -> int:
     from .verilog import compile_verilog, parse_verilog
 
-    text = Path(args.input).read_text(encoding="latin-1")
+    input_path = Path(args.input)
+    if not input_path.is_file():
+        raise CliError(f"input file not found: {input_path}")
+    text = input_path.read_text(encoding="latin-1")
     module, errors = parse_verilog(text)
     if errors:
-        for err in errors:
-            print(f"error: {err}", file=sys.stderr)
-        return 1
+        if args.json:
+            _print_json("compile-verilog", {"errors": errors}, ok=False)
+        else:
+            for err in errors:
+                print(f"error: {err}", file=sys.stderr)
+        return EXIT_USAGE
     tech = rules_for_layout(None, args.rules)
     layout = compile_verilog(module, tech)
     out = Path(args.out)
@@ -314,8 +421,16 @@ def cmd_compile_verilog(args: argparse.Namespace) -> int:
     layout.fig_path = str(out)
     layout.ffig_path = str(out)
     save_msk(layout, out)
-    print(f"Compiled {len(module.instances)} gates into {len(layout.rects)} rectangles: {out}")
-    return 0
+    data = {"input": str(input_path), "output": str(out), "gates": len(module.instances), "rects": len(layout.rects)}
+    if args.json:
+        _print_json("compile-verilog", data)
+    else:
+        print(f"Compiled {len(module.instances)} gates into {len(layout.rects)} rectangles: {out}")
+    return EXIT_OK
+
+
+def cmd_worker(args: argparse.Namespace) -> int:
+    return worker_main(args.spec)
 
 
 def cmd_gui(args: argparse.Namespace) -> int:
@@ -324,117 +439,195 @@ def cmd_gui(args: argparse.Namespace) -> int:
     return run_gui(args.file)
 
 
+def _add_rules(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--rules", metavar="RUL", help="technology rule file (defaults to a sibling default.rul or the packaged one)"
+    )
+
+
+def _add_json(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="emit a JSON envelope on stdout")
+
+
+def _add_output(parser: argparse.ArgumentParser, help_text: str, required: bool = False) -> None:
+    parser.add_argument("-o", "--out", metavar="PATH", help=help_text, required=required)
+
+
+def _add_logging(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--quiet", action="store_true", help="suppress informational messages")
+    parser.add_argument("--verbose", action="store_true", help="enable verbose diagnostics")
+
+
+def _add_sim_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--dt-ps", type=float, help="simulation time step in picoseconds")
+    parser.add_argument("--max-steps", type=int, default=1500, help="maximum number of time steps")
+    parser.add_argument("--tstop-ns", type=float, help="override simulation end time in nanoseconds")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="siliconcanvas", description="SiliconCanvas layout editor and simulator")
+    parser = argparse.ArgumentParser(
+        prog="siliconcanvas",
+        description="SiliconCanvas layout editor and simulator",
+        epilog="Run 'siliconcanvas <command> --help' for options. Without arguments the desktop editor opens.",
+    )
+    parser.add_argument("--version", action="version", version=f"siliconcanvas {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("gui", help="open the desktop editor")
     p.add_argument("file", nargs="?")
+    _add_logging(p)
     p.set_defaults(func=cmd_gui)
 
     p = sub.add_parser("info", help="show layout metadata")
-    p.add_argument("file")
-    p.add_argument("--rules")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("files", nargs="+", metavar="FILE")
+    _add_rules(p)
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_info)
 
     p = sub.add_parser("drc", help="run design rule checks")
-    p.add_argument("file")
-    p.add_argument("--rules")
-    p.add_argument("--json", action="store_true")
-    p.add_argument("--limit", type=int, default=40)
+    p.add_argument("files", nargs="+", metavar="FILE")
+    _add_rules(p)
+    _add_json(p)
+    p.add_argument("--limit", type=int, default=40, help="number of violations printed in text output")
+    _add_logging(p)
     p.set_defaults(func=cmd_drc)
 
     p = sub.add_parser("extract", help="extract a transistor netlist")
-    p.add_argument("file")
-    p.add_argument("--rules")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("files", nargs="+", metavar="FILE")
+    _add_rules(p)
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_extract)
 
     p = sub.add_parser("simulate", help="run transient simulation")
     p.add_argument("file")
-    p.add_argument("--rules")
-    p.add_argument("--out", help="write a .dat waveform table")
-    p.add_argument("--dt-ps", type=float)
-    p.add_argument("--max-steps", type=int, default=1500)
-    p.add_argument("--json", action="store_true")
+    _add_rules(p)
+    _add_output(p, "write a .dat or .csv waveform table")
+    _add_sim_options(p)
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_simulate)
 
-    p = sub.add_parser("convert", help="convert between .MSK and .CIF")
+    p = sub.add_parser("convert", help="convert between .MSK, .CIF, and GDSII")
     p.add_argument("input")
     p.add_argument("output")
-    p.add_argument("--rules")
+    _add_rules(p)
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_convert)
 
     p = sub.add_parser("gds", help="export a GDSII stream")
     p.add_argument("file")
-    p.add_argument("--rules")
-    p.add_argument("-o", "--out")
+    _add_rules(p)
+    _add_output(p, "output GDSII path (default: input path with .gds suffix)")
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_gds)
 
     p = sub.add_parser("spice", help="export a SPICE deck for ngspice")
     p.add_argument("file")
-    p.add_argument("--rules")
-    p.add_argument("-o", "--out", help="write deck to file instead of stdout")
+    _add_rules(p)
+    _add_output(p, "write deck to file instead of stdout")
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_spice)
 
     p = sub.add_parser("op", help="DC operating point")
     p.add_argument("file")
-    p.add_argument("--rules")
+    _add_rules(p)
     p.add_argument("--time-ns", type=float, default=0.0)
-    p.add_argument("--json", action="store_true")
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_op)
 
     p = sub.add_parser("ac", help="small-signal AC analysis")
     p.add_argument("file")
-    p.add_argument("--rules")
+    _add_rules(p)
     p.add_argument("--input", help="input source/net name (default: first clock/pulse/sine)")
     p.add_argument("--time-ns", type=float, default=0.0, help="bias time for the operating point")
     p.add_argument("--f-start", type=float, default=1e3)
     p.add_argument("--f-stop", type=float, default=1e9)
     p.add_argument("--points", type=int, default=41)
-    p.add_argument("--out", help="write magnitude CSV")
-    p.add_argument("--json", action="store_true")
+    _add_output(p, "write magnitude CSV")
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_ac)
 
     p = sub.add_parser("measure", help="waveform measurements (delay, rise/fall, min/max)")
     p.add_argument("file")
-    p.add_argument("--rules")
+    _add_rules(p)
     p.add_argument("--signal")
     p.add_argument("--threshold", type=float, default=0.5)
-    p.add_argument("--dt-ps", type=float)
-    p.add_argument("--max-steps", type=int, default=1500)
-    p.add_argument("--json", action="store_true")
+    _add_sim_options(p)
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_measure)
 
     p = sub.add_parser("fft", help="FFT spectrum of simulated signals")
     p.add_argument("file")
-    p.add_argument("--rules")
+    _add_rules(p)
     p.add_argument("--signal")
     p.add_argument("--top", type=int, default=5)
-    p.add_argument("--dt-ps", type=float)
-    p.add_argument("--max-steps", type=int, default=1500)
-    p.add_argument("--json", action="store_true")
+    _add_sim_options(p)
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_fft)
 
     p = sub.add_parser("parasitics", help="estimate metal resistance and capacitance")
     p.add_argument("file")
-    p.add_argument("--rules")
-    p.add_argument("--json", action="store_true")
+    _add_rules(p)
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_parasitics)
 
     p = sub.add_parser("compile-verilog", help="compile a DSCH-style Verilog netlist to .MSK")
     p.add_argument("input")
-    p.add_argument("-o", "--out", required=True)
-    p.add_argument("--rules")
+    _add_output(p, "output .MSK path", required=True)
+    _add_rules(p)
+    _add_json(p)
+    _add_logging(p)
     p.set_defaults(func=cmd_compile_verilog)
 
     p = sub.add_parser("version", help="print version")
-    p.set_defaults(func=lambda a: (print(f"siliconcanvas {VERSION}"), 0)[1])
+    _add_json(p)
+    _add_logging(p)
+    p.set_defaults(func=cmd_version)
+
+    p = sub.add_parser("_worker", help=argparse.SUPPRESS)
+    p.add_argument("spec")
+    p.set_defaults(func=cmd_worker)
+
     return parser
 
 
-COMMANDS = {"gui", "info", "drc", "extract", "simulate", "convert", "gds", "spice", "op", "ac", "measure", "fft", "parasitics", "compile-verilog", "version"}
+COMMANDS = {
+    "gui",
+    "info",
+    "drc",
+    "extract",
+    "simulate",
+    "convert",
+    "gds",
+    "spice",
+    "op",
+    "ac",
+    "measure",
+    "fft",
+    "parasitics",
+    "compile-verilog",
+    "version",
+    "_worker",
+}
+
+
+def _configure_logging(args: argparse.Namespace) -> None:
+    level = (
+        logging.WARNING
+        if getattr(args, "quiet", False)
+        else (logging.DEBUG if getattr(args, "verbose", False) else logging.INFO)
+    )
+    logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -446,11 +639,18 @@ def main(argv: list[str] | None = None) -> int:
         argv = ["gui", *argv]
     parser = build_parser()
     args = parser.parse_args(argv)
+    _configure_logging(args)
     try:
         return int(args.func(args) or 0)
-    except (OSError, ValueError, RuntimeError) as exc:
+    except CliError as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return EXIT_USAGE
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return EXIT_INTERNAL
 
 
 if __name__ == "__main__":

@@ -4,10 +4,10 @@ Nearest source of truth for agents working in this repository.
 
 ## Project snapshot
 
-- **Stack / tooling:** Python package `siliconcanvas`, PySide6 desktop UI, numpy/scipy simulation and extraction, setuptools metadata in `pyproject.toml`.
+- **Stack / tooling:** Python 3.11+ package `siliconcanvas`, PySide6 desktop UI, numpy/scipy simulation and extraction, setuptools metadata in `pyproject.toml`.
 - **Entry points:** `bin/siliconcanvas` wrapper, `bin/siliconcanvas.cmd` on Windows, `python3 -m siliconcanvas`, and the `siliconcanvas` console script from `pyproject.toml`.
-- **Run:** `./bin/siliconcanvas gui mw2/Inverter.MSK` (reference corpus present), or `./bin/siliconcanvas info mw2/Inverter.MSK`.
-- **Verify:** `python3 -m unittest discover -s tests`, `python3 scripts/verify.py`, `python3 scripts/docs-check.py`.
+- **Run:** `./bin/siliconcanvas gui mw2/Inverter.MSK` (reference corpus present), or `./bin/siliconcanvas info tests/fixtures/inverter.MSK`.
+- **Verify:** `pytest`, `ruff check .`, `ruff format --check .`, `mypy`, `python3 scripts/docs-check.py`; `python3 scripts/verify.py` when `mw2/` is present.
 
 ## Knowledge base index
 
@@ -17,6 +17,7 @@ Nearest source of truth for agents working in this repository.
 | `docs/FORMATS.md` | `.MSK`, `.rul`, CIF, `.dat`, and Verilog format notes | Changing parsers, writers, layer mapping, or rule interpretation |
 | `docs/REVERSE_ENGINEERING.md` | Evidence ledger, original runtime observations, inferred vs observed behavior | Questioning behavior of the legacy reference application or decoding new features |
 | `docs/DESIGN_RESEARCH.md` | Current Microwind 3.9 feature research, KLayout workspace patterns, and redesign mapping | Changing the editor workspace, layer palette, navigator, or DRC/waveform UX |
+| `docs/index.md` and `docs/reference/cli.md` | Docs site entry, tutorial/how-to/reference/explanation split, current CLI contract | Changing user workflows, CLI flags, or documentation structure |
 
 ## Code invariants worth knowing
 
@@ -33,7 +34,10 @@ Nearest source of truth for agents working in this repository.
 - `OP` option values select MOS model families during simulation only (`MOS_OPTION_FAMILY` in `simulate.py`); extraction ignores `OP`.
 - `LI` straps join overlapping poly/diffusion; `P2` joins through contacts. Both are part of the extraction invariants.
 - Analysis (DC, AC, measurements, FFT, parasitics, ngspice cross-check) lives in `siliconcanvas/analysis.py`; cross-section lives in `siliconcanvas/cross_section.py`; GDSII export lives in `siliconcanvas/gdsii.py`.
-- Documentation is intentionally Micro tier: `README.md`, three reference docs, and this router. Do not add `docs/NN-*` structure, hooks, or CI unless the existing docs become ambiguous or drift.
+- Documentation uses the Micro tier: `README.md`, `docs/` guide and reference pages, and this router. CI lives in `.github/workflows/ci.yml` and runs ruff, mypy, pytest, and `scripts/docs-check.py`; docs deploy from `.github/workflows/docs.yml` and releases from `.github/workflows/release.yml`.
+- GUI edits go through `LayoutDocument` and `QUndoCommand` classes in `siliconcanvas/gui/commands.py`. Selection stores rectangle references by identity, not list indices. Any layout change invalidates DRC, netlist, and waveform state.
+- Long GUI work runs in a child worker process (`siliconcanvas _worker`, protocol in `siliconcanvas/jobs.py`, runner in `siliconcanvas/gui/jobs_ui.py`) with JSON-line progress, result, and error events. Do not block the GUI thread with solver calls.
+- Self-authored examples live in `examples/`; tests use `tests/fixtures/`. Never source fixtures or examples from `mw2/`. QSettings, recovery data, and logs use the app-data path with env overrides for tests.
 
 ## Working rules
 

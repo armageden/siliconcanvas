@@ -119,8 +119,7 @@ def _prepare(layout: Layout, tech: Technology, netlist: Netlist | None, tie_floa
                 model["theta_p"],
             )
         devices.append(
-            (tr, idx.get(tr.drain, -1), idx.get(tr.source, -1), idx.get(tr.gate, -1),
-             idx.get(bulk, -1), wl, params)
+            (tr, idx.get(tr.drain, -1), idx.get(tr.source, -1), idx.get(tr.gate, -1), idx.get(bulk, -1), wl, params)
         )
     return {
         "netlist": netlist,
@@ -166,13 +165,11 @@ def _assemble_dc(prep: dict, vec: np.ndarray, src_vals: list[float]):
             high_n, low_n, vh, vl = sn, dn, vs, vd
         kind = _tr.kind
         vto, kp, gamma, phi, theta = params
-        I, dIh, dIl, dIg, dIb = _mos_current(
-            kind, vh, vl, vg, vb, wl, vto, kp, gamma, phi, theta=theta
-        )
+        current, dIh, dIl, dIg, dIb = _mos_current(kind, vh, vl, vg, vb, wl, vto, kp, gamma, phi, theta=theta)
         if high_n >= 0:
-            F[high_n] += I
+            F[high_n] += current
         if low_n >= 0:
-            F[low_n] -= I
+            F[low_n] -= current
         for row, sign in ((high_n, 1.0), (low_n, -1.0)):
             if row < 0:
                 continue
@@ -245,13 +242,13 @@ def dc_operating_point(
     best_ok = False
     for guess_level in (hi, 0.0, (hi + lo) / 2.0):
         guess = np.zeros(len(core) + len(prep["sources"]))
-        guess[:len(core)] = guess_level
+        guess[: len(core)] = guess_level
         for j, s in enumerate(prep["sources"]):
             n = prep["idx"].get(s.net, -1)
             if n >= 0:
                 guess[n] = src[j]
         vec, ok = _newton(prep, guess, src)
-        vals = vec[:len(core)]
+        vals = vec[: len(core)]
         violation = max(0.0, lo - 0.25 - float(vals.min()), float(vals.max()) - (hi + 0.25))
         if ok and violation <= 0.0:
             best, best_ok = vec, True
@@ -284,7 +281,10 @@ def dc_operating_point(
 # AC small-signal analysis
 # ---------------------------------------------------------------------------
 
-def _solve_dc_for_ac(prep: dict, layout: Layout, tech: Technology, time_ns: float = 0.0) -> tuple[np.ndarray, list[float]]:
+
+def _solve_dc_for_ac(
+    prep: dict, layout: Layout, tech: Technology, time_ns: float = 0.0
+) -> tuple[np.ndarray, list[float]]:
     """DC operating point using the same solver as transient."""
     res = dc_operating_point(layout, tech, prep["netlist"], time_ns=time_ns)
     core = prep["core_nets"]
@@ -319,15 +319,13 @@ def _device_linearization(prep: dict, vec: np.ndarray):
         else:
             high_n, low_n, vh, vl = sn, dn, vs, vd
             flip = True
-        I, dIh, dIl, dIg, dIb = _mos_current(
-            tr.kind, vh, vl, vg, vb, wl, vto, kp, gamma, phi, theta=theta
-        )
-        # High node KCL entry is +I; low node entry is -I.
+        current, dIh, dIl, dIg, dIb = _mos_current(tr.kind, vh, vl, vg, vb, wl, vto, kp, gamma, phi, theta=theta)
+        # High node KCL entry is +current; low node entry is -current.
         row_high = {high_n: dIh, low_n: dIl, gn: dIg, bn: dIb}
         row_low = {k: -v for k, v in row_high.items()}
         row_d = row_high if not flip else row_low
         row_s = row_low if not flip else row_high
-        out.append((tr, dn, sn, gn, bn, row_d, row_s, I))
+        out.append((tr, dn, sn, gn, bn, row_d, row_s, current))
     return out
 
 
@@ -419,7 +417,7 @@ def ac_analysis(
                 rhs[b] = amplitude_v
             else:
                 rhs[b] = 0.0
-        for _tr, dn, sn, gn, bn, row_d, row_s, _i0 in devices:
+        for _tr, dn, sn, _gn, _bn, row_d, row_s, _i0 in devices:
             if dn >= 0:
                 for col, deriv in row_d.items():
                     if col >= 0 and deriv != 0.0:
@@ -457,6 +455,7 @@ def _label_nets(layout: Layout, netlist: Netlist, core: list[str]) -> list[str]:
 # ---------------------------------------------------------------------------
 # Measurements and FFT
 # ---------------------------------------------------------------------------
+
 
 def measure_waveform(
     result: SimulationResult,
@@ -538,7 +537,7 @@ def fft_spectrum(result: SimulationResult, signal: str, top_n: int = 5) -> dict:
     freqs = np.fft.rfftfreq(n, d=dt)
     spec = np.abs(np.fft.rfft(arr - arr.mean())) * 2.0 / n
     dominant = []
-    order = np.argsort(spec[1:])[::-1][:top_n] + 1 if len(spec) > 1 else []
+    order: list[int] = [int(k) for k in (np.argsort(spec[1:])[::-1][:top_n] + 1)] if len(spec) > 1 else []
     for k in order:
         dominant.append({"frequency_hz": float(freqs[k]), "magnitude": float(spec[k])})
     return {
@@ -558,12 +557,22 @@ def estimate_parasitics(layout: Layout, tech: Technology, netlist: Netlist | Non
     if netlist is None:
         netlist = extract_netlist(layout, tech.lambda_um)
     lam = tech.lambda_um
-    sheet = {"ME": tech.number("reme", 0.06), "M2": tech.number("rem2", 0.06),
-              "M3": tech.number("rem3", 0.06), "M4": tech.number("rem4", 0.06),
-              "M5": tech.number("rem5", 0.05), "M6": tech.number("rem6", 0.05)}
-    cap_af = {"ME": tech.number("cmebody", 550), "M2": tech.number("cm2body", 550),
-               "M3": tech.number("cm3body", 550), "M4": tech.number("cm4body", 550),
-               "M5": tech.number("cm5body", 450), "M6": tech.number("cm6body", 450)}
+    sheet = {
+        "ME": tech.number("reme", 0.06),
+        "M2": tech.number("rem2", 0.06),
+        "M3": tech.number("rem3", 0.06),
+        "M4": tech.number("rem4", 0.06),
+        "M5": tech.number("rem5", 0.05),
+        "M6": tech.number("rem6", 0.05),
+    }
+    cap_af = {
+        "ME": tech.number("cmebody", 550),
+        "M2": tech.number("cm2body", 550),
+        "M3": tech.number("cm3body", 550),
+        "M4": tech.number("cm4body", 550),
+        "M5": tech.number("cm5body", 450),
+        "M6": tech.number("cm6body", 450),
+    }
     result: dict[str, dict] = {}
     for r in layout.rects:
         if r.layer not in sheet:
@@ -576,7 +585,7 @@ def estimate_parasitics(layout: Layout, tech: Technology, netlist: Netlist | Non
         entry = result.setdefault(r.layer, {"squares_resistance_ohm": 0.0, "cap_f": 0.0})
         entry["squares_resistance_ohm"] += resistance
         entry["cap_f"] += cap_f
-    for layer, entry in result.items():
+    for entry in result.values():
         entry["squares_resistance_ohm"] = round(entry["squares_resistance_ohm"], 4)
         entry["cap_f"] = float(f"{entry['cap_f']:.6g}")
     return result
@@ -602,7 +611,7 @@ def cross_validate_ngspice(
     import tempfile
     from pathlib import Path as _Path
 
-    from .simulate import export_spice, simulate
+    from .simulate import export_spice
 
     exe = shutil.which(ngspice)
     if exe is None:

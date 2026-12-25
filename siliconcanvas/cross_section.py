@@ -37,8 +37,25 @@ LAYER_STACK: dict[str, tuple[str, str, float, float]] = {
 
 # Draw order from substrate upwards.
 STACK_ORDER: tuple[str, ...] = (
-    "NW", "DN", "DP", "PO", "P2", "LI", "CO", "ME", "VI",
-    "M2", "V2", "M3", "V3", "M4", "V4", "M5", "V5", "M6", "PA",
+    "NW",
+    "DN",
+    "DP",
+    "PO",
+    "P2",
+    "LI",
+    "CO",
+    "ME",
+    "VI",
+    "M2",
+    "V2",
+    "M3",
+    "V3",
+    "M4",
+    "V4",
+    "M5",
+    "V5",
+    "M6",
+    "PA",
 )
 
 
@@ -159,11 +176,13 @@ def layer_legend(tech: Technology) -> list[dict]:
     for code in STACK_ORDER:
         elev, thick = layer_z(tech, code)
         info = layer_info(code)
-        out.append({
-            "layer": code,
-            "name": info.name,
-            "color": info.color,
-            "elevation_um": round(elev, 4),
-            "thickness_um": round(thick, 4),
-        })
+        out.append(
+            {
+                "layer": code,
+                "name": info.name,
+                "color": info.color,
+                "elevation_um": round(elev, 4),
+                "thickness_um": round(thick, 4),
+            }
+        )
     return out

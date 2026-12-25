@@ -62,9 +62,18 @@ def parse_verilog(text: str) -> tuple[VerilogModule, list[str]]:
         target.extend(names)
 
     expected_pins = {
-        "inv": (2, 2), "not": (2, 2), "buf": (2, 2),
-        "and": (3, 5), "nand": (3, 5), "or": (3, 5), "nor": (3, 5),
-        "xor": (3, 3), "xnor": (3, 3), "dreg": (5, 5), "nmos": (3, 3), "pmos": (3, 3),
+        "inv": (2, 2),
+        "not": (2, 2),
+        "buf": (2, 2),
+        "and": (3, 5),
+        "nand": (3, 5),
+        "or": (3, 5),
+        "nor": (3, 5),
+        "xor": (3, 3),
+        "xnor": (3, 3),
+        "dreg": (5, 5),
+        "nmos": (3, 3),
+        "pmos": (3, 3),
     }
     used_spans: list[tuple[int, int]] = []
     for match in _GATE_RE.finditer(clean):
@@ -165,8 +174,10 @@ def gate_stack_cell(n: int, inverted: bool, tech: Technology) -> tuple[list[Rect
     if inverted:
         # NAND: NMOS in series, PMOS in parallel.
         rects += [
-            Rect(12, 11, 2, 2, "CO"), Rect(10, 4, 6, 11, "ME"),
-            Rect(dr - 6, 11, 2, 2, "CO"), Rect(dr - 8, 9, 6, 6, "ME"),
+            Rect(12, 11, 2, 2, "CO"),
+            Rect(10, 4, 6, 11, "ME"),
+            Rect(dr - 6, 11, 2, 2, "CO"),
+            Rect(dr - 8, 9, 6, 6, "ME"),
         ]
         labels.append(Label(dr - 6, 10, "out"))
         for r in range(n + 1):
@@ -182,8 +193,10 @@ def gate_stack_cell(n: int, inverted: bool, tech: Technology) -> tuple[list[Rect
     else:
         # NOR: PMOS in series, NMOS in parallel.
         rects += [
-            Rect(12, 35, 2, 2, "CO"), Rect(10, 33, 6, 21, "ME"),
-            Rect(dr - 6, 35, 2, 2, "CO"), Rect(dr - 8, 33, 6, 6, "ME"),
+            Rect(12, 35, 2, 2, "CO"),
+            Rect(10, 33, 6, 21, "ME"),
+            Rect(dr - 6, 35, 2, 2, "CO"),
+            Rect(dr - 8, 33, 6, 6, "ME"),
         ]
         labels.append(Label(dr - 6, 34, "out"))
         for r in range(n + 1):
@@ -326,8 +339,23 @@ def _expand_gate(gate: str, name: str, pins: list[str]) -> list[tuple[str, dict[
         data, reset, clock, q, nq = pins[0], pins[1], pins[2], pins[3], pins[4]
         nets: dict[str, str] = {}
         for suffix in (
-            "nd", "nclk", "nrst", "d1", "d2", "nd1", "d1e", "d2e_n", "d2e",
-            "qm", "qmb", "s1", "s2", "ns1", "s1e", "s2e_n", "s2e",
+            "nd",
+            "nclk",
+            "nrst",
+            "d1",
+            "d2",
+            "nd1",
+            "d1e",
+            "d2e_n",
+            "d2e",
+            "qm",
+            "qmb",
+            "s1",
+            "s2",
+            "ns1",
+            "s1e",
+            "s2e_n",
+            "s2e",
         ):
             nets[suffix] = f"__{name}_{suffix}"
         return [
@@ -527,7 +555,7 @@ def _expr_to_layout(output: str, ast: str, tech: Technology) -> Layout:
         return f"__{prefix}{counter[0]}"
 
     def add(gate: str, pins: list[str]) -> None:
-        instances.append(Gate(gate, f"i{len(instances)+1}", pins))
+        instances.append(Gate(gate, f"i{len(instances) + 1}", pins))
 
     def split_top(inner: str) -> tuple[str, int] | None:
         """Find the lowest-precedence top-level operator: OR before AND."""
@@ -558,7 +586,7 @@ def _expr_to_layout(output: str, ast: str, tech: Technology) -> Layout:
             if split is not None:
                 op, pos = split
                 left = build(inner[:pos])
-                right = build(inner[pos + 1:])
+                right = build(inner[pos + 1 :])
                 raw = new_wire()
                 add("nand" if op == "." else "nor", [raw, left, right])
                 inv = new_wire()

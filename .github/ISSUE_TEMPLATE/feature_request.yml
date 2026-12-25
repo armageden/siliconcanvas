@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an improvement to SiliconCanvas
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow
+      description: Describe the task that is hard or missing today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe what should happen and how you would use it.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or references
+      description: Mention other tools, screenshots, or workarounds.

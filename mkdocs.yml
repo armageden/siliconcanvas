@@ -1,0 +1,34 @@
+site_name: SiliconCanvas
+site_description: Clean-room CMOS layout editor and circuit simulator for legacy .MSK and .rul files
+site_url: https://armageden.github.io/siliconcanvas/
+repo_url: https://github.com/armageden/siliconcanvas
+repo_name: armageden/siliconcanvas
+docs_dir: docs
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - content.code.copy
+  palette:
+    - scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+nav:
+  - Home: index.md
+  - Tutorials:
+      - First inverter: tutorials/first-inverter.md
+  - How-to:
+      - Legacy files: how-to/legacy-files.md
+  - Reference:
+      - CLI: reference/cli.md
+      - File formats: FORMATS.md
+      - Reverse-engineering ledger: REVERSE_ENGINEERING.md
+  - Explanation:
+      - Architecture: explanation/architecture.md
+      - Design research: DESIGN_RESEARCH.md
+strict: true

@@ -5,10 +5,10 @@ from siliconcanvas.cross_section import cross_section, layer_legend
 from siliconcanvas.drc import check_drc
 from siliconcanvas.extract import extract_netlist
 from siliconcanvas.gdsii import export_gds, gds_layer_numbers, read_gds_layers
-from siliconcanvas.msk import load_msk
 from siliconcanvas.model import Layout, Rect, Stimulus
+from siliconcanvas.msk import load_msk
 from siliconcanvas.rules import default_rules_path, load_rul, rules_for_layout
-from siliconcanvas.simulate import _mos_current, export_spice, simulate
+from siliconcanvas.simulate import _mos_current, simulate
 from siliconcanvas.verilog import compile_boolean, compile_verilog, parse_verilog
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,11 +19,11 @@ class MosModelTests(unittest.TestCase):
     def test_numeric_derivatives_match_analytic(self):
         for kind, vto, kp in (("nmos", 0.4, 350e-6), ("pmos", -0.4, 150e-6)):
             for vh, vl, vg, vb in ((1.0, 0.0, 1.0, -0.5), (1.0, 0.4, 0.5, 1.0), (0.76, 0.0, 0.0, 1.0)):
-                I, dIh, dIl, dIg, dIb = _mos_current(kind, vh, vl, vg, vb, 13.0, vto, kp, 0.4, 0.2)
+                current, dIh, dIl, dIg, dIb = _mos_current(kind, vh, vl, vg, vb, 13.0, vto, kp, 0.4, 0.2)
                 eps = 1e-7
 
-                def f(h, l, g, b):
-                    return _mos_current(kind, h, l, g, b, 13.0, vto, kp, 0.4, 0.2)[0]
+                def f(h, lo, g, b, kind=kind, vto=vto, kp=kp):
+                    return _mos_current(kind, h, lo, g, b, 13.0, vto, kp, 0.4, 0.2)[0]
 
                 nums = (
                     (f(vh + eps, vl, vg, vb) - f(vh - eps, vl, vg, vb)) / (2 * eps),
@@ -31,20 +31,22 @@ class MosModelTests(unittest.TestCase):
                     (f(vh, vl, vg + eps, vb) - f(vh, vl, vg - eps, vb)) / (2 * eps),
                     (f(vh, vl, vg, vb + eps) - f(vh, vl, vg, vb - eps)) / (2 * eps),
                 )
-                for analytic, numeric in zip((dIh, dIl, dIg, dIb), nums):
-                    self.assertAlmostEqual(analytic, numeric, delta=1e-6 * max(1.0, abs(numeric)), msg=(kind, vh, vl, vg, vb))
+                for analytic, numeric in zip((dIh, dIl, dIg, dIb), nums, strict=True):
+                    self.assertAlmostEqual(
+                        analytic, numeric, delta=1e-6 * max(1.0, abs(numeric)), msg=(kind, vh, vl, vg, vb)
+                    )
 
     def test_pmos_body_effect_matches_ngspice(self):
         # ngspice: PMOS LEVEL=1 VTO=-0.4 KP=150e-6 GAMMA=0.4 PHI=0.2,
         # W=26u L=2u, Vs=0 Vd=0.76 V Vg=0 Vb=1 V -> Id = 7.517981e-05 A.
-        I, *_ = _mos_current("pmos", 0.76, 0.0, 0.0, 1.0, 13.0, -0.4, 150e-6, 0.4, 0.2)
-        self.assertAlmostEqual(I, 7.517981e-05, delta=1e-9)
+        current, *_ = _mos_current("pmos", 0.76, 0.0, 0.0, 1.0, 13.0, -0.4, 150e-6, 0.4, 0.2)
+        self.assertAlmostEqual(current, 7.517981e-05, delta=1e-9)
 
     def test_nmos_body_effect_matches_ngspice(self):
         # ngspice: NMOS LEVEL=1 VTO=0.4 KP=350e-6 GAMMA=0.4 PHI=0.2,
         # W=26u L=2u, Vd=1 Vg=1 Vs=0 Vb=-0.5 V -> Id = 4.668891e-04 A.
-        I, *_ = _mos_current("nmos", 1.0, 0.0, 1.0, -0.5, 13.0, 0.4, 350e-6, 0.4, 0.2)
-        self.assertAlmostEqual(I, 4.668891e-04, delta=1e-9)
+        current, *_ = _mos_current("nmos", 1.0, 0.0, 1.0, -0.5, 13.0, 0.4, 350e-6, 0.4, 0.2)
+        self.assertAlmostEqual(current, 4.668891e-04, delta=1e-9)
 
     def test_theta_reduces_current(self):
         I0, *_ = _mos_current("nmos", 1.0, 0.0, 1.0, 0.0, 13.0, 0.4, 350e-6, 0.4, 0.2, theta=0.0)
@@ -54,6 +56,7 @@ class MosModelTests(unittest.TestCase):
 
     def test_dollar2_supply(self):
         from siliconcanvas.simulate import Source
+
         src = Source("2", "vddh", (2750.0, 0.0))
         self.assertAlmostEqual(src.value(0.0), 2.75)
 
@@ -64,7 +67,8 @@ class CompilerExpansionTests(unittest.TestCase):
 
     def test_three_and_four_input_gates(self):
         cases = {
-            3: ("nand", 6), 4: ("nand", 8),
+            3: ("nand", 6),
+            4: ("nand", 8),
         }
         for n, (_, _) in cases.items():
             pins = ",".join(f"i{k}" for k in range(n))
@@ -122,9 +126,10 @@ class CompilerExpansionTests(unittest.TestCase):
             elif lab.text == "rst":
                 lab.stimulus = Stimulus("w", ("1000", "0", "2", "0.0", "0", "14.0", "1"))
             elif lab.text == "h":
-                lab.stimulus = Stimulus("w", ("1000", "0", "12", *[
-                    str(v) for i in range(12) for v in (i + 1.0, 0.0 if i % 2 == 0 else 1.0)
-                ]))
+                lab.stimulus = Stimulus(
+                    "w",
+                    ("1000", "0", "12", *[str(v) for i in range(12) for v in (i + 1.0, 0.0 if i % 2 == 0 else 1.0)]),
+                )
             elif lab.text == "vdd":
                 lab.stimulus = Stimulus("1", ("1000", "0"))
             elif lab.text == "vss":
@@ -176,12 +181,14 @@ class GdsiiTests(unittest.TestCase):
 class CrossSectionTests(unittest.TestCase):
     def test_cross_section_segments(self):
         tech = load_rul(default_rules_path())
-        layout = Layout(rects=[
-            Rect(0, 0, 20, 20, "NW"),
-            Rect(4, 4, 8, 8, "DP"),
-            Rect(6, 0, 2, 16, "PO"),
-            Rect(0, 8, 20, 4, "ME"),
-        ])
+        layout = Layout(
+            rects=[
+                Rect(0, 0, 20, 20, "NW"),
+                Rect(4, 4, 8, 8, "DP"),
+                Rect(6, 0, 2, 16, "PO"),
+                Rect(0, 8, 20, 4, "ME"),
+            ]
+        )
         section = cross_section(layout, tech, axis="y", position=8)
         layers = {s.layer for s in section.segments}
         self.assertEqual(layers, {"NW", "DP", "PO", "ME"})
@@ -209,6 +216,7 @@ class SimulatorRobustnessTests(unittest.TestCase):
         if not (CORPUS / "fadd.MSK").is_file():
             self.skipTest("reference corpus not present")
         import numpy as np
+
         tech = rules_for_layout(None, CORPUS / "default.rul")
         result = simulate(load_msk(CORPUS / "fadd.MSK"), tech, max_steps=200)
         for name, arr in result.voltages.items():

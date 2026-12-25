@@ -45,13 +45,40 @@ LAYER_CODES: tuple[str, ...] = tuple(layer.code for layer in LAYER_DEFS)
 
 # Palette order shown in the editor, grouped like the original layer bar.
 PALETTE_ORDER: tuple[str, ...] = (
-    "NW", "DN", "DP", "PO", "P2", "LI", "CO",
-    "ME", "VI", "M2", "V2", "M3", "V3", "M4", "V4", "M5", "V5", "M6",
-    "PA", "OP",
+    "NW",
+    "DN",
+    "DP",
+    "PO",
+    "P2",
+    "LI",
+    "CO",
+    "ME",
+    "VI",
+    "M2",
+    "V2",
+    "M3",
+    "V3",
+    "M4",
+    "V4",
+    "M5",
+    "V5",
+    "M6",
+    "PA",
+    "OP",
 )
 
 CONDUCTIVE_LAYERS: tuple[str, ...] = (
-    "NW", "DN", "DP", "PO", "LI", "ME", "M2", "M3", "M4", "M5", "M6",
+    "NW",
+    "DN",
+    "DP",
+    "PO",
+    "LI",
+    "ME",
+    "M2",
+    "M3",
+    "M4",
+    "M5",
+    "M6",
 )
 METAL_LAYERS: tuple[str, ...] = ("ME", "M2", "M3", "M4", "M5", "M6")
 VIA_TO_METALS: dict[str, tuple[str, str]] = {
@@ -105,7 +132,7 @@ class Rect:
     def contains_point(self, x: float, y: float) -> bool:
         return self.x <= x < self.x2 and self.y <= y < self.y2
 
-    def contains_rect(self, other: "Rect", margin: int = 0) -> bool:
+    def contains_rect(self, other: Rect, margin: int = 0) -> bool:
         return (
             other.x >= self.x + margin
             and other.y >= self.y + margin
@@ -113,13 +140,8 @@ class Rect:
             and other.y2 <= self.y2 - margin
         )
 
-    def intersects(self, other: "Rect") -> bool:
-        return (
-            self.x < other.x2
-            and other.x < self.x2
-            and self.y < other.y2
-            and other.y < self.y2
-        )
+    def intersects(self, other: Rect) -> bool:
+        return self.x < other.x2 and other.x < self.x2 and self.y < other.y2 and other.y < self.y2
 
     def ms_command(self) -> str:
         suffix = f",{self.option}" if self.option is not None else ""
@@ -191,7 +213,7 @@ class Layout:
         if self.path is not None and self.name == "example":
             self.name = self.path.stem
 
-    def clone(self) -> "Layout":
+    def clone(self) -> Layout:
         return copy.deepcopy(self)
 
     def bounds(self) -> tuple[int, int, int, int]:

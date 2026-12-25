@@ -22,7 +22,7 @@ class CifVerilogTests(unittest.TestCase):
         a = sorted((r.x, r.y, r.w, r.h, r.layer) for r in layout.rects)
         b = sorted((r.x, r.y, r.w, r.h, r.layer) for r in again.rects)
         self.assertEqual(a, b)
-        self.assertEqual([l.text for l in layout.labels], [l.text for l in again.labels])
+        self.assertEqual([label.text for label in layout.labels], [label.text for label in again.labels])
 
     def test_cif_reference_sample(self):
         if not (CORPUS / "SimpleMos.MSK").is_file():
@@ -44,7 +44,7 @@ class CifVerilogTests(unittest.TestCase):
         layout = compile_verilog(module, self.tech)
         self.assertEqual(len(layout.rects), 20)
         self.assertEqual(check_drc(layout, self.tech), [])
-        labels = {l.text for l in layout.labels}
+        labels = {label.text for label in layout.labels}
         self.assertTrue({"A", "nA", "vdd", "vss"} <= labels)
 
     def test_verilog_errors(self):
@@ -55,12 +55,13 @@ class CifVerilogTests(unittest.TestCase):
         self.assertEqual(check_drc(compile_boolean("y=/a", self.tech), self.tech), [])
         buf = compile_boolean("y=a", self.tech)
         self.assertEqual(check_drc(buf, self.tech), [])
-        self.assertTrue(any(l.text.startswith("__") and l.text.endswith("_n") for l in buf.labels))
+        self.assertTrue(any(label.text.startswith("__") and label.text.endswith("_n") for label in buf.labels))
         for form in ("y=/(a.b)", "y=/(a+b)", "y=a.b", "y=a+b"):
             self.assertEqual(check_drc(compile_boolean(form, self.tech), self.tech), [], form)
 
     def test_gate_library(self):
         from siliconcanvas.extract import extract_netlist
+
         cases = {
             "nand": ("module m(a,b,y); input a,b; output y; nand n1(y,a,b); endmodule", 4),
             "nor": ("module m(a,b,y); input a,b; output y; nor n1(y,a,b); endmodule", 4),

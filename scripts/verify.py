@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -47,19 +48,19 @@ def manifest_file(path: Path) -> dict[str, str]:
 def check_integrity() -> dict:
     result: dict = {"download": None, "copy": None}
     if DOWNLOAD.is_dir() and (ROOT / "reports/download-manifest.before.sha256").is_file():
-        result["download"] = dir_manifest(DOWNLOAD) == manifest_file(
-            ROOT / "reports/download-manifest.before.sha256"
-        )
+        result["download"] = dir_manifest(DOWNLOAD) == manifest_file(ROOT / "reports/download-manifest.before.sha256")
     if CORPUS.is_dir() and (ROOT / "reports/copy-manifest.initial.sha256").is_file():
-        result["copy"] = dir_manifest(CORPUS) == manifest_file(
-            ROOT / "reports/copy-manifest.initial.sha256"
-        )
+        result["copy"] = dir_manifest(CORPUS) == manifest_file(ROOT / "reports/copy-manifest.initial.sha256")
     return result
 
 
 def run_unit_tests() -> dict:
+    if importlib.util.find_spec("pytest") is not None:
+        command = [sys.executable, "-m", "pytest", "-q"]
+    else:
+        command = [sys.executable, "-m", "unittest", "discover", "-s", "tests"]
     proc = subprocess.run(
-        [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        command,
         cwd=ROOT,
         text=True,
         capture_output=True,
@@ -68,6 +69,7 @@ def run_unit_tests() -> dict:
     return {
         "ok": proc.returncode == 0,
         "returncode": proc.returncode,
+        "command": command,
         "tail": output[-8:],
     }
 
@@ -81,8 +83,15 @@ def audit_corpus() -> dict:
     rul_files = sorted(CORPUS.glob("*.rul"))
     failures: list[str] = []
     totals = {
-        "files": 0, "rects": 0, "labels": 0, "components": 0, "transistors": 0, "nets": 0,
-        "drc_violations": 0, "cif_roundtrip_ok": 0, "gds_roundtrip_ok": 0,
+        "files": 0,
+        "rects": 0,
+        "labels": 0,
+        "components": 0,
+        "transistors": 0,
+        "nets": 0,
+        "drc_violations": 0,
+        "cif_roundtrip_ok": 0,
+        "gds_roundtrip_ok": 0,
         "floating_nwell_layouts": 0,
     }
     zero_transistor: list[str] = []
@@ -170,9 +179,7 @@ def audit_corpus() -> dict:
 
 
 def check_generated() -> dict:
-    tech = load_rul(CORPUS / "default.rul") if CORPUS.is_dir() else load_rul(
-        ROOT / "siliconcanvas/data/default.rul"
-    )
+    tech = load_rul(CORPUS / "default.rul") if CORPUS.is_dir() else load_rul(ROOT / "siliconcanvas/data/default.rul")
     layout = compile_boolean("out=/in", tech)
     inv_drc = len(check_drc(layout, tech))
     inv_nl = extract_netlist(layout, tech.lambda_um)
@@ -190,13 +197,13 @@ def check_generated() -> dict:
             "nets": res.plot_nets,
             "warnings": len(res.warnings),
         }
-    module, errors = parse_verilog(
-        "module n(a,b,y); input a,b; output y; nand n1(y,a,b); endmodule"
-    )
+    module, errors = parse_verilog("module n(a,b,y); input a,b; output y; nand n1(y,a,b); endmodule")
     nand_layout = compile_verilog(module, tech)
     nand_nl = extract_netlist(nand_layout, tech.lambda_um)
     gds_items = read_gds_layers(export_gds(layout, tech, name="inv"))
-    spice_deck = export_spice(load_msk(CORPUS / "Inverter.MSK"), load_rul(CORPUS / "default.rul")) if CORPUS.is_dir() else ""
+    spice_deck = (
+        export_spice(load_msk(CORPUS / "Inverter.MSK"), load_rul(CORPUS / "default.rul")) if CORPUS.is_dir() else ""
+    )
     ngspice_out = {}
     section_out = {}
     if CORPUS.is_dir():

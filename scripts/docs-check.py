@@ -21,12 +21,16 @@ IGNORED_PREFIXES = ("http://", "https://", "mailto:", "#")
 REQUIRED_PATHS = (
     "README.md",
     "AGENTS.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
     "LICENSE",
     "pyproject.toml",
     "bin/siliconcanvas",
     "bin/siliconcanvas.cmd",
     "siliconcanvas/cli.py",
-    "siliconcanvas/gui.py",
+    "siliconcanvas/gui/__init__.py",
     "siliconcanvas/data/default.rul",
     "scripts/verify.py",
     "scripts/docs-check.py",
@@ -40,10 +44,16 @@ AGENTS_MAX_LINES = 120
 
 
 def markdown_files(root: Path) -> list[Path]:
-    files = [root / "README.md", root / "AGENTS.md"]
+    names = ("README.md", "AGENTS.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "CHANGELOG.md")
+    files = [root / name for name in names]
     docs = root / "docs"
     if docs.is_dir():
-        files.extend(sorted(docs.glob("*.md")))
+        excluded = {"site", "_build", "build", "node_modules", "assets"}
+        for path in sorted(docs.rglob("*.md")):
+            rel_parts = path.relative_to(docs).parts[:-1]
+            if any(part in excluded for part in rel_parts):
+                continue
+            files.append(path)
     return [p for p in files if p.is_file()]
 
 

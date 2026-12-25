@@ -1,0 +1,10 @@
+VERSION 25/12/26 18:01:05
+FIG #tests/fixtures/violations.MSK
+BB(0,0,10,10)
+SIMU #2.00
+REC(0,0,10,10,DN)
+REC(0,0,1,10,PO)
+REC(4,0,2,10,PO)
+TITLE 0 0  #VDD
+TITLE 0 20  #GND
+FFIG tests/fixtures/violations.MSK

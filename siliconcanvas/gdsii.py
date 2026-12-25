@@ -41,10 +41,27 @@ _SEMANTIC_TO_LAYER = {
 
 # Fallback layer numbers when the rule file has no GDS mapping.
 _DEFAULT_GDS_LAYERS: dict[str, int] = {
-    "NW": 1, "DN": 16, "DP": 17, "PO": 13, "P2": 14, "CO": 19,
-    "ME": 23, "VI": 25, "M2": 27, "V2": 32, "M3": 24, "V3": 35,
-    "M4": 36, "V4": 52, "M5": 53, "V5": 54, "M6": 55, "PA": 31,
-    "LI": 18, "OP": 60, "TEXT": 56,
+    "NW": 1,
+    "DN": 16,
+    "DP": 17,
+    "PO": 13,
+    "P2": 14,
+    "CO": 19,
+    "ME": 23,
+    "VI": 25,
+    "M2": 27,
+    "V2": 32,
+    "M3": 24,
+    "V3": 35,
+    "M4": 36,
+    "V4": 52,
+    "M5": 53,
+    "V5": 54,
+    "M6": 55,
+    "PA": 31,
+    "LI": 18,
+    "OP": 60,
+    "TEXT": 56,
 }
 
 
@@ -105,23 +122,20 @@ def gds_layer_numbers(tech: Technology) -> dict[str, int]:
     return mapping
 
 
-def export_gds(layout: Layout, tech: Technology, name: str | None = None,
-                dbu_per_um: int = 1000) -> bytes:
+def export_gds(layout: Layout, tech: Technology, name: str | None = None, dbu_per_um: int = 1000) -> bytes:
     """Serialize ``layout`` as a GDSII stream and return the bytes."""
     lam_um = tech.lambda_um
     units_per_lambda = max(1, int(round(lam_um * dbu_per_um)))
     layer_map = gds_layer_numbers(tech)
     now = datetime.now()
-    stamp = [
-        now.year, now.month, now.day, now.hour, now.minute, now.second
-    ] * 2
+    stamp = [now.year, now.month, now.day, now.hour, now.minute, now.second] * 2
 
     chunks: list[bytes] = []
-    chunks.append(_record(0x00, 0x02, _int2(600)))            # HEADER
+    chunks.append(_record(0x00, 0x02, _int2(600)))  # HEADER
     chunks.append(_record(0x01, 0x02, b"".join(_int2(v) for v in stamp)))  # BGNLIB
     chunks.append(_record(0x02, 0x06, _string(f"SiliconCanvas {name or layout.name}")))  # LIBNAME
-    chunks.append(_record(0x03, 0x05, _real8(dbu_per_um * 1e-6)))       # UNITS (user unit)
-    chunks.append(_record(0x03, 0x05, _real8(dbu_per_um * 1e-9)))       # UNITS (db unit, meters)
+    chunks.append(_record(0x03, 0x05, _real8(dbu_per_um * 1e-6)))  # UNITS (user unit)
+    chunks.append(_record(0x03, 0x05, _real8(dbu_per_um * 1e-9)))  # UNITS (db unit, meters)
     chunks.append(_record(0x05, 0x02, b"".join(_int2(v) for v in stamp)))  # BGNSTR
     chunks.append(_record(0x06, 0x06, _string((name or layout.name)[:32] or "layout")))  # STRNAME
 
@@ -133,28 +147,28 @@ def export_gds(layout: Layout, tech: Technology, name: str | None = None,
         y0 = rect.y * units_per_lambda
         x1 = rect.x2 * units_per_lambda
         y1 = rect.y2 * units_per_lambda
-        chunks.append(_record(0x08, 0x00))                   # BOUNDARY
-        chunks.append(_record(0x0D, 0x02, _int2(layer)))      # LAYER
-        chunks.append(_record(0x0E, 0x02, _int2(0)))          # DATATYPE
+        chunks.append(_record(0x08, 0x00))  # BOUNDARY
+        chunks.append(_record(0x0D, 0x02, _int2(layer)))  # LAYER
+        chunks.append(_record(0x0E, 0x02, _int2(0)))  # DATATYPE
         xy = [x0, y0, x1, y0, x1, y1, x0, y1, x0, y0]
         chunks.append(_record(0x10, 0x03, b"".join(_int4(v) for v in xy)))  # XY
-        chunks.append(_record(0x11, 0x00))                    # ENDEL
+        chunks.append(_record(0x11, 0x00))  # ENDEL
 
     text_layer = layer_map.get("TEXT", 56)
     for label in layout.labels:
         if not label.text:
             continue
-        chunks.append(_record(0x0C, 0x00))                   # TEXT
+        chunks.append(_record(0x0C, 0x00))  # TEXT
         chunks.append(_record(0x0D, 0x02, _int2(text_layer)))  # LAYER
-        chunks.append(_record(0x16, 0x02, _int2(0)))          # TEXTTYPE
-        chunks.append(_record(0x17, 0x01, b"\x05"))           # PRESENTATION
+        chunks.append(_record(0x16, 0x02, _int2(0)))  # TEXTTYPE
+        chunks.append(_record(0x17, 0x01, b"\x05"))  # PRESENTATION
         chunks.append(_record(0x1B, 0x05, _real8(0.1)))
         chunks.append(_record(0x10, 0x03, _int4(label.x * units_per_lambda) + _int4(label.y * units_per_lambda)))
         chunks.append(_record(0x19, 0x06, _string(label.text)))
         chunks.append(_record(0x11, 0x00))
 
-    chunks.append(_record(0x07, 0x00))                        # ENDSTR
-    chunks.append(_record(0x04, 0x00))                        # ENDLIB
+    chunks.append(_record(0x07, 0x00))  # ENDSTR
+    chunks.append(_record(0x04, 0x00))  # ENDLIB
     return b"".join(chunks)
 
 
@@ -172,7 +186,7 @@ def read_gds_layers(data: bytes) -> list[dict]:
         length, rec, dtype = struct.unpack_from(">HBB", data, pos)
         if length < 4:
             break
-        payload = data[pos + 4:pos + length]
+        payload = data[pos + 4 : pos + length]
         pos += length
         if rec == 0x08:  # BOUNDARY
             current = {"type": "boundary"}
@@ -182,7 +196,7 @@ def read_gds_layers(data: bytes) -> list[dict]:
             current["layer"] = struct.unpack_from(">h", payload, 0)[0]
         elif rec == 0x10:
             vals = [struct.unpack_from(">i", payload, i)[0] for i in range(0, len(payload), 4)]
-            current["xy"] = list(zip(vals[0::2], vals[1::2]))
+            current["xy"] = list(zip(vals[0::2], vals[1::2], strict=False))
         elif rec == 0x19:
             current["text"] = payload.rstrip(b"\x00").decode("ascii", "replace")
         elif rec == 0x11:  # ENDEL

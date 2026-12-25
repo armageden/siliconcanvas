@@ -8,8 +8,10 @@ connectivity, not at replacing a foundry-grade BSIM/SPICE simulator.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -42,7 +44,7 @@ class Source:
             low = self.args[1] / 1000.0 if len(self.args) > 1 else 0.0
             times = list(self.args[2:6])
             if len(times) < 4:
-                times += [0.5, 0.55, 1.05, 1.10][len(times):]
+                times += [0.5, 0.55, 1.05, 1.10][len(times) :]
             t1, t2, t3, t4 = times[:4]
             if not (0 <= t1 <= t2 <= t3 <= t4) or t4 <= 0:
                 t1, t2, t3, t4 = 0.5, 0.55, 1.05, 1.10
@@ -66,7 +68,7 @@ class Source:
             high = self.args[0] / 1000.0 if len(self.args) > 0 else 1.0
             low = self.args[1] / 1000.0 if len(self.args) > 1 else 0.0
             count = int(self.args[2]) if len(self.args) > 2 else 0
-            pairs = self.args[3:3 + 2 * count]
+            pairs = self.args[3 : 3 + 2 * count]
             state = 0.0
             for i in range(0, len(pairs) - 1, 2):
                 if t_ns >= pairs[i]:
@@ -140,7 +142,7 @@ def _source_from_label(kind: str, args_raw: tuple[str, ...]) -> Source | None:
     return Source(kind, "", tuple(nums))
 
 
-def collect_sources(layout: Layout, netlist: Netlist) -> tuple[list[Source], list[str], dict[int, Source]]:
+def collect_sources(layout: Layout, netlist: Netlist) -> tuple[list[Source], list[str], dict[str, Source]]:
     sources: list[Source] = []
     warnings: list[str] = []
     by_net: dict[str, Source] = {}
@@ -171,7 +173,7 @@ def _model_params(tech: Technology) -> tuple[dict[str, float], dict[str, float]]
     return n, p
 
 
-def _model_set(tech: Technology) -> dict[str, float]:
+def _model_set(tech: Technology) -> dict[str, Any]:
     """Resolve the active model parameters for a technology."""
     nmodel, pmodel = _model_params(tech)
     vto_n = nmodel.get("l3vto", nmodel.get("vto", nmodel.get("vtor", 0.35)))
@@ -315,6 +317,8 @@ def simulate(
     max_steps: int = 1500,
     tie_floating_nwells: bool = True,
     node_cap_f: float = 20.0,
+    progress: Callable[[int, int], None] | None = None,
+    tstop_ns: float | None = None,
 ) -> SimulationResult:
     if netlist is None:
         netlist = extract_netlist(layout, tech.lambda_um)
@@ -322,12 +326,12 @@ def simulate(
     warnings = list(netlist.warning_messages) + warnings
 
     special = {"", "UNCONNECTED", "FLOATING_NWELL", "VSUB"}
-    core_nets = [n for n in netlist.nets if n not in special]
+    core_nets = [net_name for net_name in netlist.nets if net_name not in special]
     # Make sure every referenced terminal/source exists in the variable list.
     for t in netlist.transistors:
-        for n in (t.gate, t.source, t.drain, t.bulk):
-            if n not in special and n not in core_nets:
-                core_nets.append(n)
+        for terminal in (t.gate, t.source, t.drain, t.bulk):
+            if terminal not in special and terminal not in core_nets:
+                core_nets.append(terminal)
     for s in sources:
         if s.net not in special and s.net not in core_nets:
             core_nets.append(s.net)
@@ -347,21 +351,31 @@ def simulate(
             if v > best_v:
                 best_v, vdd_net = v, s.net
     if vdd_net is None:
-        for name in core_nets:
-            if name.casefold() in ("vdd", "vcc", "avdd", "dvdd"):
-                vdd_net = name
+        for candidate in core_nets:
+            if candidate.casefold() in ("vdd", "vcc", "avdd", "dvdd"):
+                vdd_net = candidate
                 break
     if tie_floating_nwells and netlist.floating_nwells:
-        for name in netlist.floating_nwells:
-            warnings.append(f"Tying floating n-well '{name}' to {vdd_net or 'the highest supply'} for simulation.")
+        for floating_net in netlist.floating_nwells:
+            warnings.append(
+                f"Tying floating n-well '{floating_net}' to {vdd_net or 'the highest supply'} for simulation."
+            )
 
     model = _model_set(tech)
     nmodel, pmodel = model["nmodel"], model["pmodel"]
     vto_n, kp_n, gamma_n, phi_n, theta_n = (
-        model["vto_n"], model["kp_n"], model["gamma_n"], model["phi_n"], model["theta_n"]
+        model["vto_n"],
+        model["kp_n"],
+        model["gamma_n"],
+        model["phi_n"],
+        model["theta_n"],
     )
     vto_p, kp_p, gamma_p, phi_p, theta_p = (
-        model["vto_p"], model["kp_p"], model["gamma_p"], model["phi_p"], model["theta_p"]
+        model["vto_p"],
+        model["kp_p"],
+        model["gamma_p"],
+        model["phi_p"],
+        model["theta_p"],
     )
     # Per-device MOS option families from the technology file (MOS1..MOS4).
     # The option layer attached to a device selects a family by index. The
@@ -376,9 +390,13 @@ def simulate(
             bulk = vdd_net
         return node_of(bulk)
 
-    passive_nodes = {name: node_of(name) for name in core_nets}
+    passive_nodes = {net_name: node_of(net_name) for net_name in core_nets}
 
-    simu_ns = float(layout.simu_ns) if layout.simu_ns > 0 else 2.0
+    simu_ns = (
+        float(tstop_ns)
+        if tstop_ns is not None and tstop_ns > 0
+        else (float(layout.simu_ns) if layout.simu_ns > 0 else 2.0)
+    )
     default_dt_ps = max(tech.delta_t_ps, 1.0)
     if dt_ns is None:
         dt_from_rule = simu_ns * 1000.0 / default_dt_ps
@@ -395,15 +413,15 @@ def simulate(
 
     # Build linear passive contributions as (n1, n2, G) with n2=-1 for ground.
     passives: list[tuple[int, int, float]] = []
-    for p in netlist.passives:
-        n = passive_nodes.get(p.net, -1)
-        if n < 0 or p.value is None:
+    for passive in netlist.passives:
+        passive_node = passive_nodes.get(passive.net, -1)
+        if passive_node < 0 or passive.value is None:
             continue
-        if p.kind == "R" and p.value > 0:
-            passives.append((n, -1, 1.0 / p.value))
-        elif p.kind == "C" and p.value > 0:
+        if passive.kind == "R" and passive.value > 0:
+            passives.append((passive_node, -1, 1.0 / passive.value))
+        elif passive.kind == "C" and passive.value > 0:
             # CAPA values in MSK are in femtofarads.
-            passives.append((n, -1, p.value * 1e-15 / dt_s))
+            passives.append((passive_node, -1, passive.value * 1e-15 / dt_s))
         # Inductors are intentionally omitted; see README limitations.
 
     # Nodal parasitic capacitance (fF). 20 fF is on the order of a gate plus
@@ -425,20 +443,25 @@ def simulate(
             params = (
                 nmodel.get(f"l3v{family}to", vto_n),
                 nmodel.get(f"l3k{family}p", kp_n),
-                gamma_n, phi_n, theta_n,
+                gamma_n,
+                phi_n,
+                theta_n,
             )
         else:
             params = (
                 pmodel.get(f"l3v{family}to", vto_p),
                 pmodel.get(f"l3k{family}p", kp_p),
-                gamma_p, phi_p, theta_p,
+                gamma_p,
+                phi_p,
+                theta_p,
             )
         devices.append((tr.kind, dn, sn, gn, bn, wl, params))
 
-    def assemble(vec: np.ndarray, src_vals: list[float], prev: np.ndarray,
-                 want_jac: bool = True, include_cap: bool = True):
+    def assemble(
+        vec: np.ndarray, src_vals: list[float], prev: np.ndarray, want_jac: bool = True, include_cap: bool = True
+    ):
         F = np.zeros(n_vars, dtype=float)
-        J = np.zeros((n_vars, n_vars), dtype=float) if want_jac else None
+        J = np.zeros((n_vars, n_vars), dtype=float) if want_jac else np.zeros((1, 1), dtype=float)
         for i in range(n_nodes):
             F[i] += gmin * vec[i]
             if include_cap:
@@ -455,15 +478,15 @@ def simulate(
                 if want_jac:
                     J[n2, n2] += G
         for j, s in enumerate(sources):
-            p = node_of(s.net)
+            source_node = node_of(s.net)
             b = n_nodes + j
-            if p >= 0:
-                F[p] += vec[b]
+            if source_node >= 0:
+                F[source_node] += vec[b]
                 if want_jac:
-                    J[p, b] += 1.0
-            F[b] = (vec[p] if p >= 0 else 0.0) - src_vals[j]
-            if want_jac and p >= 0:
-                J[b, p] += 1.0
+                    J[source_node, b] += 1.0
+            F[b] = (vec[source_node] if source_node >= 0 else 0.0) - src_vals[j]
+            if want_jac and source_node >= 0:
+                J[b, source_node] += 1.0
         for kind, dn, sn, gn, bn, wl, params in devices:
             vd = vec[dn] if dn >= 0 else 0.0
             vs = vec[sn] if sn >= 0 else 0.0
@@ -474,13 +497,11 @@ def simulate(
             else:
                 high_n, low_n, vh, vl = sn, dn, vs, vd
             vto, kp, gamma, phi, theta = params
-            I, dIh, dIl, dIg, dIb = _mos_current(
-                kind, vh, vl, vg, vb, wl, vto, kp, gamma, phi, theta=theta
-            )
+            current, dIh, dIl, dIg, dIb = _mos_current(kind, vh, vl, vg, vb, wl, vto, kp, gamma, phi, theta=theta)
             if high_n >= 0:
-                F[high_n] += I
+                F[high_n] += current
             if low_n >= 0:
-                F[low_n] -= I
+                F[low_n] -= current
             if want_jac:
                 terms = ((high_n, dIh), (low_n, dIl), (gn, dIg), (bn, dIb))
                 for row, sign in ((high_n, 1.0), (low_n, -1.0)):
@@ -491,8 +512,9 @@ def simulate(
                             J[row, col] += sign * deriv
         return F, J
 
-    def newton_solve(guess: np.ndarray, src_vals: list[float], prev: np.ndarray,
-                      include_cap: bool = True, max_iter: int = 100) -> tuple[np.ndarray, bool]:
+    def newton_solve(
+        guess: np.ndarray, src_vals: list[float], prev: np.ndarray, include_cap: bool = True, max_iter: int = 100
+    ) -> tuple[np.ndarray, bool]:
         vec = guess.copy()
         for _ in range(max_iter):
             F, J = assemble(vec, src_vals, prev, want_jac=True, include_cap=include_cap)
@@ -565,9 +587,9 @@ def simulate(
         trial_x = np.zeros(n_vars, dtype=float)
         trial_x[:n_nodes] = guess_level
         for j, s in enumerate(sources):
-            n = node_of(s.net)
-            if n >= 0:
-                trial_x[n] = src0[j]
+            node = node_of(s.net)
+            if node >= 0:
+                trial_x[node] = src0[j]
         cand, ok = newton_solve(trial_x, src0, trial_x, include_cap=False)
         vals = cand[:n_nodes]
         violation = 0.0
@@ -594,13 +616,14 @@ def simulate(
                 cand[:n_nodes] = np.clip(cand[:n_nodes], dc_lo - margin, dc_hi + margin)
             x = cand
         for j, s in enumerate(sources):
-            n = node_of(s.net)
-            if n >= 0:
-                x[n] = src0[j]
+            node = node_of(s.net)
+            if node >= 0:
+                x[node] = src0[j]
     prev_x = x.copy()
 
-    def solve_span(x_start: np.ndarray, x_prev: np.ndarray, t0: float, t1: float,
-                    depth: int = 0) -> tuple[np.ndarray, bool]:
+    def solve_span(
+        x_start: np.ndarray, x_prev: np.ndarray, t0: float, t1: float, depth: int = 0
+    ) -> tuple[np.ndarray, bool]:
         """Solve one time step, subdividing when Newton fails.
 
         A failed step is retried as two half steps (up to a small recursion
@@ -611,9 +634,9 @@ def simulate(
         src_vals = [s.value(float(t1)) for s in sources]
         guess = x_start.copy()
         for j, s in enumerate(sources):
-            n = node_of(s.net)
-            if n >= 0:
-                guess[n] = src_vals[j]
+            node = node_of(s.net)
+            if node >= 0:
+                guess[node] = src_vals[j]
         saved = g_cap
         g_cap = node_cap_f * 1e-15 / max(1e-30, (t1 - t0) * 1e-9)
         x_new, ok = newton_solve(guess, src_vals, x_prev, include_cap=True)
@@ -634,6 +657,8 @@ def simulate(
             failed_steps.append(float(t_ns))
         voltages[:, step] = x[:n_nodes]
         prev_x = x.copy()
+        if progress is not None:
+            progress(step + 1, len(times))
 
     if failed_steps:
         first = failed_steps[0]
@@ -686,7 +711,6 @@ def export_spice(
         netlist = extract_netlist(layout, tech.lambda_um)
     sources, _, _ = collect_sources(layout, netlist)
     nmodel, pmodel = _model_params(tech)
-    lam = tech.lambda_um
     lines: list[str] = [
         f"* SiliconCanvas SPICE export of {layout.name}",
         "* " + (title or "IC Technology: " + tech.name),
@@ -736,7 +760,7 @@ def export_spice(
             low = s.args[1] / 1000.0 if len(s.args) > 1 else 0.0
             times = list(s.args[2:6])
             if len(times) < 4:
-                times += [0.5, 0.55, 1.05, 1.10][len(times):]
+                times += [0.5, 0.55, 1.05, 1.10][len(times) :]
             t1, t2, t3, t4 = times[:4]
             if not (0 <= t1 <= t2 <= t3 <= t4) or t4 <= 0:
                 t1, t2, t3, t4 = 0.5, 0.55, 1.05, 1.10
@@ -744,27 +768,23 @@ def export_spice(
             fall = max(1e-12, (t4 - t3) * 1e-9)
             width = max(1e-12, (t3 - t2) * 1e-9)
             period = t4 * 1e-9
-            lines.append(
-                f"{name} {s.net} 0 PULSE({low:g} {high:g} {delay:g} {rise:g} {fall:g} {width:g} {period:g})"
-            )
+            lines.append(f"{name} {s.net} 0 PULSE({low:g} {high:g} {delay:g} {rise:g} {fall:g} {width:g} {period:g})")
         elif s.kind.lower() == "s":
             amp = s.args[0] / 1000.0 if len(s.args) > 0 else 0.0
             offset = s.args[1] / 1000.0 if len(s.args) > 1 else 0.0
             freq_mhz = s.args[2] if len(s.args) > 2 else 0.0
             phase = s.args[3] if len(s.args) > 3 else 0.0
-            lines.append(
-                f"{name} {s.net} 0 SIN({offset:g} {amp:g} {freq_mhz * 1e6:g} 0 0 {phase:g})"
-            )
+            lines.append(f"{name} {s.net} 0 SIN({offset:g} {amp:g} {freq_mhz * 1e6:g} 0 0 {phase:g})")
         elif s.kind.lower() == "w":
             high = s.args[0] / 1000.0 if len(s.args) > 0 else 1.0
             low = s.args[1] / 1000.0 if len(s.args) > 1 else 0.0
             count = int(s.args[2]) if len(s.args) > 2 else 0
-            pairs = s.args[3:3 + 2 * count]
+            pairs = s.args[3 : 3 + 2 * count]
             points: list[str] = [f"0 {low:g}"]
             for i in range(0, len(pairs) - 1, 2):
-                t = pairs[i] * 1e-9
+                edge_ns = pairs[i]
                 v = high if pairs[i + 1] >= 0.5 else low
-                points.append(f"{t:g} {v:g}")
+                points.append(f"{edge_ns:g} {v:g}")
             lines.append(f"{name} {s.net} 0 PWL(" + " ".join(points) + ")")
 
     # Devices. Floating n-wells are tied to the highest supply (as the
@@ -777,19 +797,19 @@ def export_spice(
             if v > best_v:
                 best_v, vdd_net = v, s.net
     tie_bulk = vdd_net or "0"
-    for t in netlist.transistors:
-        op_family = _device_family(t, layout)
+    for tr in netlist.transistors:
+        op_family = _device_family(tr, layout)
         family = {"": 1, "2": 2, "3": 3, "4": 4}.get(op_family, 1)
-        model = ("N" if t.kind == "nmos" else "P") + str(family)
-        if t.bulk == "VSUB":
+        model = ("N" if tr.kind == "nmos" else "P") + str(family)
+        if tr.bulk == "VSUB":
             bulk = "0"
-        elif t.bulk in ("", "UNCONNECTED", "FLOATING_NWELL") or t.bulk in netlist.floating_nwells:
+        elif tr.bulk in ("", "UNCONNECTED", "FLOATING_NWELL") or tr.bulk in netlist.floating_nwells:
             bulk = tie_bulk
         else:
-            bulk = t.bulk
+            bulk = tr.bulk
         lines.append(
-            f"{t.name} {t.drain} {t.gate} {t.source} {bulk} {model} "
-            f"W={t.channel_width_um:g}u L={t.channel_length_um:g}u"
+            f"{tr.name} {tr.drain} {tr.gate} {tr.source} {bulk} {model} "
+            f"W={tr.channel_width_um:g}u L={tr.channel_length_um:g}u"
         )
 
     # Passive elements.
@@ -807,13 +827,13 @@ def export_spice(
     if node_cap_f > 0:
         # Optional per-node lumped capacitance matching the simulator's
         # transient stabilization capacitance.
-        for net in sorted({n for t in netlist.transistors for n in (t.drain, t.source, t.gate)}):
+        for net in sorted({pin for tr in netlist.transistors for pin in (tr.drain, tr.source, tr.gate)}):
             if net not in ("", "UNCONNECTED", "FLOATING_NWELL", "VSUB"):
                 lines.append(f"Cnode_{net} {net} 0 {node_cap_f:g}f")
     simu_ns = float(layout.simu_ns) if layout.simu_ns > 0 else 2.0
     lines.append(".TEMP 27")
     lines.append(f".TRAN {simu_ns / 1500.0:g}n {simu_ns:g}n")
-    probe = [n for n in (layout_label_names(layout, netlist)) if n]
+    probe = [probe_name for probe_name in (layout_label_names(layout, netlist)) if probe_name]
     if probe:
         lines.append(".PROBE V(" + ") V(".join(probe) + ")")
     lines.append(".END")
